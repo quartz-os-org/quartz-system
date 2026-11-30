@@ -94,3 +94,11 @@ guile deploy.scm /path/to/buildroot-2026.02 releases/b.scm
 Each artifact under `out/releases/` contains `kernel`, `rootfs.tar`,
 `release`, and `SHA256SUMS`. Stage and boot those artifacts with the
 [Quartz deployment manager](https://github.com/quartz-os-org/quartz-deploy).
+
+## Release build handoff
+
+The source build produces `out/images/bzImage`, `rootfs.ext2`, and
+`rootfs.tar`. These inputs have been tested in QEMU. A bootable ISO still
+needs an image assembly target and bootloader configuration. The current
+VM scripts boot the kernel directly. Release builds should pin the commit
+of this repository and the Buildroot 2026.02 source they use.
