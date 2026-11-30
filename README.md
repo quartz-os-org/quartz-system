@@ -95,10 +95,28 @@ Each artifact under `out/releases/` contains `kernel`, `rootfs.tar`,
 `release`, and `SHA256SUMS`. Stage and boot those artifacts with the
 [Quartz deployment manager](https://github.com/quartz-os-org/quartz-deploy).
 
-## Release build handoff
+## Live ISO
 
-The source build produces `out/images/bzImage`, `rootfs.ext2`, and
-`rootfs.tar`. These inputs have been tested in QEMU. A bootable ISO still
-needs an image assembly target and bootloader configuration. The current
-VM scripts boot the kernel directly. Release builds should pin the commit
-of this repository and the Buildroot 2026.02 source they use.
+Build the x86-64 preview on Linux from an extracted Buildroot 2026.02 tree.
+Install fakeroot, cpio, xorriso, mtools, grub-common, grub-pc-bin and
+grub-efi-amd64-bin for image assembly.
+
+```sh
+guile deploy.scm /path/to/buildroot-2026.02 system.scm
+bash build-iso.sh out/images out/quartz-x86_64.iso
+iso=out/quartz-x86_64.iso
+python3 board/iso/smoke.py "$iso"
+python3 board/iso/smoke.py "$iso" --uefi /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
+qemu-system-x86_64 -m 1024 -cdrom "$iso" -boot d -serial stdio \
+    -vga none -device virtio-vga -device virtio-tablet-pci -nic none
+```
+
+The ISO boots a live session in RAM. Log in as `root` with no password and
+start Weston with `sh /etc/quartz/start-desktop.sh`. QEMU runs with networking
+disabled in the example. Treat this image as a VM preview. Secure Boot,
+installation, and persistence are outside the scope of this ISO.
+
+GitHub Actions builds from the checked-out revision and a checksum-pinned
+Buildroot archive. It uploads the ISO, SHA-256 checksum, and build information
+after both firmware boot checks pass. Pushing a `preview-*` tag runs the same
+checks before publishing a GitHub prerelease.
