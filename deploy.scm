@@ -1,0 +1,37 @@
+;; Build the base selected by a trusted Quartz deployment file.
+(use-modules (ice-9 match))
+
+(define (run-make buildroot . arguments)
+  (unless (zero? (apply system* "make" "-C" buildroot arguments))
+    (exit 1)))
+
+(define (build-base project output buildroot base)
+  (let ((target (symbol->string base)))
+    (unless (and (string-suffix? "_defconfig" target)
+                 (string=? (basename target) target)
+                 (file-exists? (string-append project "/configs/" target)))
+      (error "Unknown Quartz base configuration" base))
+    (run-make buildroot
+              (string-append "O=" output)
+              (string-append "BR2_EXTERNAL=" project)
+              target)
+    (run-make buildroot (string-append "O=" output))))
+
+(match (command-line)
+  ((script buildroot configuration)
+   (let* ((project (dirname (canonicalize-path script)))
+          (output (string-append project "/out"))
+          (buildroot (canonicalize-path buildroot)))
+     (match (primitive-load (canonicalize-path configuration))
+       ((('base . (? symbol? base)))
+        (build-base project output buildroot base))
+       ((('base . (? symbol? base)) ('release . (? string? release)))
+        (build-base project output buildroot base)
+        (exit (if (zero? (system* "sh" (string-append project "/release.sh")
+                                  output release))
+                  0
+                  1)))
+       (_ (error "Expected a base selection and optional release name")))))
+  (_ (format (current-error-port)
+             "Usage: guile deploy.scm BUILDROOT SYSTEM.scm~%")
+     (exit 2)))

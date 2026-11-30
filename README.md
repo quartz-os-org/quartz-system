@@ -1,0 +1,96 @@
+# Quartz reference system
+
+Quartz is a Linux-based OS with a stable userspace contract. The first target
+is an x86-64 development VM with a serial console and Weston's minimal
+Wayland desktop shell. Buildroot assembles the kernel and initial filesystem,
+including BusyBox and Weston. Quartz will define and test the
+application ABI as its own userspace takes shape.
+
+## Atomic base
+
+The desktop environment, init, libc, and the services behind the public
+userspace ABI ship together in one base snapshot. The running snapshot is
+read-only. A custom Quartz update manager will verify and stage a complete
+release alongside the running one, then select it for the next boot once it
+is fully staged. The previous snapshot stays bootable for rollback. Writable
+state, including user files, installed Gems, and app data, lives outside
+the base snapshots.
+
+Each base release must preserve the documented behavior of its supported
+userspace interfaces. Release tests run binaries built against earlier
+versions of those interfaces on the new snapshot. A node can ship a different
+desktop shell in its base while honoring the same shared application
+interfaces.
+
+## Scheme deployment
+
+A trusted `system.scm` describes a machine's deployment. The intended scope
+is the whole system, including the hardware target, init, libc, desktop,
+enabled services, and storage layout. The deployer will turn that declaration
+into a release that the Quartz updater can stage and activate. The same
+declaration should work for a fresh install and for changing an existing
+machine. Pinning the release inputs will let a saved declaration select the
+same inputs again later.
+
+The reference VM uses `system.scm` to select its complete base build
+configuration. Component choices currently live in that configuration.
+Per-component Scheme declarations and on-device activation are still to be
+implemented. The deployment file builds the base independently of Gem files.
+
+## Gems
+
+A Gem is an AppImage-style application bundle distributed as one `.gem` file.
+Every Gem contains a Lisp config for the app alongside its executables and any
+private dependencies. Users can keep the file and install it offline or obtain
+the same file through a repository. Guix inspires the Lisp used to describe
+apps and system configuration. Gems are for apps that run on top of the
+userspace, such as a calculator or a game. The base update manager has no
+dependency on the Gem format or installer. Gem installation leaves the base
+snapshot intact.
+
+## Build and boot
+
+Use a Linux build host with Guile, the Buildroot prerequisites, and QEMU with
+graphical display support installed.
+Keep both source trees and the output on a Linux filesystem when using WSL.
+From this directory, pass the path to an extracted Buildroot 2026.02 tree.
+
+```sh
+guile deploy.scm /path/to/buildroot-2026.02 system.scm
+sh boot.sh
+```
+
+On Debian under WSL 2, install `qemu-system-gui` for the window through
+WSLg. Windows PATH entries can contain spaces that Buildroot rejects. Run
+the deployment command with a Linux-only PATH in that case.
+
+```sh
+env PATH=/usr/local/bin:/usr/bin:/bin guile deploy.scm /path/to/buildroot-2026.02 system.scm
+```
+
+At the serial login prompt, enter `root`. This local development image uses
+a blank root password and QEMU user networking without host port forwarding.
+Run `hostname`, `cat /etc/os-release`, and `uname -m` to check for
+`quartz`, `ID=quartz`, and `x86_64`. Check `mount` for a read-only root and
+try `touch /etc/quartz-write-test`, which should fail with a read-only
+filesystem error. To open the desktop in the QEMU window, run
+`sh /etc/quartz/start-desktop.sh` from the serial console. Click the terminal
+icon on the Weston panel to check keyboard and mouse input. Weston uses
+software rendering in this development VM. Press Ctrl+C at the serial console
+to stop Weston, then run `poweroff` to shut down.
+
+The ext2 VM uses a single read-only image. The separate Btrfs VM below
+exercises update and rollback.
+
+## Btrfs deployment VM
+
+Build two local release artifacts from the Scheme declarations.
+
+```sh
+guile deploy.scm /path/to/buildroot-2026.02 releases/a.scm
+guile deploy.scm /path/to/buildroot-2026.02 releases/b.scm
+```
+
+Each artifact under `out/releases/` contains `kernel`, `rootfs.tar`,
+`release`, and `SHA256SUMS`. Stage and boot those artifacts with the
+[Quartz deployment manager](https://github.com/quartz-os-org/quartz-deploy).

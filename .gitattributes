@@ -1,0 +1,3 @@
+*.sh text eol=lf
+*_defconfig text eol=lf
+board/** text eol=lf
