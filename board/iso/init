@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+mount -t devtmpfs devtmpfs /dev
+exec /sbin/init "$@"
