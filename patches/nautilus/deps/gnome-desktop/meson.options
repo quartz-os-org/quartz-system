@@ -1,0 +1,5 @@
+-Dsystemd=disabled
+-Dudev=disabled
+-Ddesktop_docs=false
+-Dgtk_doc=false
+-Dqr=disabled

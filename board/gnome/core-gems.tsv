@@ -2,6 +2,7 @@
 org.gnome.console                org.gnome.Console
 org.gnome.nautilus               org.gnome.Nautilus
 org.gnome.settings               org.gnome.Settings
+org.freedesktop.malcontentcontrol org.freedesktop.MalcontentControl
 org.gnome.systemmonitor          org.gnome.SystemMonitor
 org.gnome.texteditor             org.gnome.TextEditor
 org.gnome.calculator             org.gnome.Calculator

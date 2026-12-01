@@ -52,3 +52,31 @@ Stage the [GNOME gem adapter](gnome-gem/README.md) with
 `python3 patches/patchctl.py stage-adapter gnome-gem DESTDIR`.
 The [Settings recipe](gnome-control-center/README.md) applies its separate
 source patch with parental controls enabled.
+
+## Files, Settings, and Parental Controls
+
+The `nautilus`, `gnome-control-center`, and `malcontent` recipes pin
+the application sources and define their gem identities. Their shared
+staging script rejects unresolved libraries and any dependency on
+libsystemd or libudev. Privileged service and policy files belong to the
+base deployment.
+
+The Fedora preview resolves those libraries through these dependencies:
+
+| App | Dependencies to address in the patch stack |
+| --- | --- |
+| Files | `libgnome-desktop-4` uses libsystemd and libudev. |
+| Settings | `libaccountsservice` uses libsystemd, and `libgnome-desktop-4` uses libudev and libsystemd. |
+| Parental Controls | `libpolkit-gobject-1` uses libsystemd, and `libcolord` uses libudev. |
+
+Use the upstream gnome-desktop build options for optional providers
+where possible. The Files recipe pins a private gnome-desktop build that
+disables its optional systemd and udev providers while keeping the
+thumbnailer library. With that build in the loader path, Files still
+reaches libsystemd through GIO's `libmount` and libudev through GTK's
+`libcolord`. The private GLib and GTK builds disable those optional
+features. GIO retains its built-in mount-table support. This is scoped
+to Files. The Settings and Parental Controls builds must preserve
+session checks and the existing malcontent policy and authorization
+behavior. Enable each gem in the default plan after testing that its
+desktop entry and privileged actions work through the quartz integration.

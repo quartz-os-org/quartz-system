@@ -135,6 +135,11 @@ This is the preload input to the installer work. The existing
 `build-iso.sh` still builds the separate Buildroot live preview. The GNOME
 release artifact continues to use the QEMU deployment path.
 
+To include the Scheme CLI and gem client, stage both repositories with
+`make install PREFIX=/usr DESTDIR=/absolute/path/to/stage` and pass that
+directory as `QUARTZ_CLI_STAGE` when assembling the GNOME image. This
+installs `quartz`, `gem`, `gem-remote`, and the official vein public key.
+
 The [core app list](board/gnome/core-gems.tsv) names the gem IDs and their
 upstream desktop IDs. The complete app set is staged with
 `board/gnome/fetch-core-gems.py`. Pass a two-column file containing each
@@ -151,6 +156,19 @@ ELF dependency chains reach systemd and udev through
 `libaccountsservice`. The migration needs adapters for hardware database
 lookups, application unit lookup, and session enumeration and monitoring.
 The Settings gem must also retain the existing malcontent integration.
+
+For first-login installation from vein, supply a complete version-pinned
+core app plan as `QUARTZ_DEFAULT_GEMS` along with `QUARTZ_CLI_STAGE`.
+This mode accepts the exact core app allowlist and embeds only the plan.
+GNOME runs the installer as the logged-in user. Completed installs are
+recorded per app in user state so later logins retry failed downloads
+without bringing back apps that the user removed. GCC is available from
+the remote and is outside this allowlist.
+
+Replacing the native packages is pending the gem builds and GNOME
+integration patches. The Fedora preview's GNOME Shell RPM requires
+`gnome-control-center`; removing that RPM before replacing the Shell
+integration would leave the preview package set incomplete.
 
 ## System package repository
 

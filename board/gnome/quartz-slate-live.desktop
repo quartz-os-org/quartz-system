@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=slate
+Exec=/usr/bin/gem launch-id org.quartz.slate
+OnlyShowIn=GNOME;
+NoDisplay=true
+Terminal=false

@@ -1,0 +1,7 @@
+-Dcolord=disabled
+-Dmedia-gstreamer=disabled
+-Dbuild-demos=false
+-Dbuild-examples=false
+-Dbuild-tests=false
+-Dbuild-testsuite=false
+-Dintrospection=disabled

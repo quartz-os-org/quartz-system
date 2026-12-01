@@ -1,0 +1,5 @@
+-Dlibmount=disabled
+-Dtests=false
+-Dintrospection=disabled
+-Dman-pages=disabled
+-Dsysprof=disabled

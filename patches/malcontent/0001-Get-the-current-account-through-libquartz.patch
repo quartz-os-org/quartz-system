@@ -1,0 +1,43 @@
+From 7c499b9d12273ab007accba8d2b7be04cf4234f6 Mon Sep 17 00:00:00 2001
+From: quartz patches <patches@quartz.invalid>
+Date: Tue, 1 Dec 2026 16:48:39 +0300
+Subject: [PATCH] Get the current account through libquartz
+
+---
+ malcontent-control/application.c | 3 ++-
+ malcontent-control/meson.build   | 1 +
+ 2 files changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/malcontent-control/application.c b/malcontent-control/application.c
+index cb96b95..148bd16 100644
+--- a/malcontent-control/application.c
++++ b/malcontent-control/application.c
+@@ -31,6 +31,7 @@
+ #include <adwaita.h>
+ #include <locale.h>
+ #include <polkit/polkit.h>
++#include <quartz.h>
+ 
+ #include "application.h"
+ #include "user-selector.h"
+@@ -603,7 +604,7 @@ user_manager_loaded_cb (GObject      *object,
+       g_debug ("Error loading users: %s", self->user_manager_load_error->message);
+     }
+ 
+-  mct_user_manager_get_user_by_uid_async (self->user_manager, getuid (), self->cancellable,
++  mct_user_manager_get_user_by_uid_async (self->user_manager, quartz_session_user_id (), self->cancellable,
+                                           user_manager_loaded_user_cb, self);
+ }
+ 
+diff --git a/malcontent-control/meson.build b/malcontent-control/meson.build
+index 25bf452..32ae400 100644
+--- a/malcontent-control/meson.build
++++ b/malcontent-control/meson.build
+@@ -61,6 +61,7 @@ malcontent_control = executable('malcontent-control',
+     dependency('gobject-2.0', version: '>= 2.54'),
+     gtk_dep,
+     dependency('polkit-gobject-1'),
++    dependency('libquartz', version: '>= 0.1'),
+     libadwaita_dep,
+     libmalcontent_dep,
+     libmalcontent_ui_dep,

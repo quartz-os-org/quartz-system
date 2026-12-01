@@ -8,7 +8,13 @@ if [ -z "$password" ]; then
     exit 2
 fi
 
-useradd --no-create-home --shell /bin/bash --groups wheel quartz
+if [ "${QUARTZ_INSTALLER_LIVE:-}" = 1 ]; then
+    useradd --no-create-home --shell /bin/bash quartz
+    # The live session is disposable. Installed systems configure GDM separately.
+    sed -i '/^\[daemon\]/a AutomaticLoginEnable=True\nAutomaticLogin=quartz' /etc/gdm/custom.conf
+else
+    useradd --no-create-home --shell /bin/bash --groups wheel quartz
+fi
 printf 'quartz:%s\n' "$password" | chpasswd
 unset password
 passwd -l root

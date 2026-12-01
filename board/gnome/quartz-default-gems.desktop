@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Install quartz default applications
+Exec=/usr/libexec/quartz-install-default-gems
+OnlyShowIn=GNOME;
+NoDisplay=true

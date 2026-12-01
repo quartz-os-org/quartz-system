@@ -1,0 +1,1 @@
+# GIO uses its native mount-table reader when libmount is disabled.

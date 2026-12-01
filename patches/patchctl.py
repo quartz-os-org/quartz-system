@@ -126,7 +126,9 @@ def verify(work, recipes):
         checkout = work / "sources" / name
         record = receipt[name]
         head = git(checkout, "rev-parse", "HEAD", capture=True)
-        changed = git(checkout, "status", "--porcelain", capture=True)
+        changes = git(checkout, "status", "--porcelain", capture=True).splitlines()
+        # Meson may leave this untracked lock after materializing a pinned wrap.
+        changed = any(line != "?? subprojects/.wraplock" for line in changes)
         if record != dict(recipe_record(recipe), head=head) or changed:
             raise ValueError(f"{name}: pinned inputs or prepared checkout changed")
     return receipt
@@ -157,8 +159,9 @@ def package(work, recipes, gem, destination):
         raise ValueError("build the verified source before packaging")
     name = recipes[-1]["name"]
     root = recipes[-1]["directory"]
-    private = work / "private" / "usr" / "lib"
-    runtime = [str(private / "x86_64-linux-gnu"), str(private)]
+    private = work / "private" / "usr"
+    runtime = [str(private / "lib/x86_64-linux-gnu"), str(private / "lib64"),
+               str(private / "lib")]
     if os.environ.get("LD_LIBRARY_PATH"):
         runtime.append(os.environ["LD_LIBRARY_PATH"])
     env = dict(os.environ, LD_LIBRARY_PATH=":".join(runtime))
