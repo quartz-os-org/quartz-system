@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Quartz Gem Registration
+Exec=quartz-gnome-gem-session
+OnlyShowIn=GNOME;
+NoDisplay=true
+Terminal=false

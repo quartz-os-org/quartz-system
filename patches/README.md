@@ -1,4 +1,4 @@
-# quartz integration patches
+# quartz patch system
 
 This directory is the source of truth for the patch series shipped in official
 images. Each component with quartz changes gets its own subdirectory, such as
@@ -11,6 +11,29 @@ files together when the first patch for that component is ready.
 - Numbered `.patch` files contain the actual changes, generated with
   `git format-patch`. Their commit messages explain the upstream dependency
   being replaced.
+- `meson.options` holds reviewed build options for the component.
+- `deps/<name>/` repeats the upstream, series, and option files for a private
+  library built before the application.
+- Applications that produce a gem also have `gem.scm` and a `stage.sh`
+  install recipe. The recipe chooses the private libraries and declares
+  the interfaces provided by the deployment.
+
+```sh
+python3 patches/patchctl.py plan console
+python3 patches/patchctl.py prepare console /path/to/fresh-work
+python3 patches/patchctl.py verify console /path/to/fresh-work
+python3 patches/patchctl.py build console /path/to/fresh-work
+python3 patches/patchctl.py package console /path/to/fresh-work /path/to/gem /path/to/console.gem
+```
+
+Use a build environment with the component's compiler and development
+dependencies. The first builder targets Meson on x86-64 Linux. Prepare
+fetches exact commits into separate checkouts, applies the series, and records
+source hashes. Pass `--source NAME=/path/to/git-checkout` to reuse an existing
+source while retaining the pin. Verify checks the patch digests, build
+options, revisions, and checkout cleanliness. Build installs private
+dependencies into the work directory. Package hands the staged app to
+`gem build`.
 
 Keep the tracking branch in each fork synchronized with its original upstream.
 Build the quartz integration branch from the recorded upstream commit and the
@@ -19,5 +42,13 @@ When updating, reapply the series to the candidate upstream revision, update
 the patch files and pin together, then run the reference VM checks before
 using the new revision in an official image.
 
-There are currently no GNOME init integration patches in this directory.
-Add the real patches as the corresponding integration is implemented.
+Application compatibility belongs here. Translate used behavior to the
+published quartz APIs, and select an upstream build option when a dependency
+has an appropriate standalone mode. Keep app-specific translations and
+libraries scoped to that app. The [Console recipe](console/README.md) is the
+first integration. GNOME session and init integration is separate work.
+
+Stage the [GNOME gem adapter](gnome-gem/README.md) with
+`python3 patches/patchctl.py stage-adapter gnome-gem DESTDIR`.
+The [Settings recipe](gnome-control-center/README.md) applies its separate
+source patch with parental controls enabled.

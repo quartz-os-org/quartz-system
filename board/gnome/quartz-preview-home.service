@@ -1,0 +1,13 @@
+[Unit]
+Description=Prepare the GNOME preview user's home
+RequiresMountsFor=/home
+Before=gdm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/install -d -m 0700 -o quartz -g quartz /home/quartz
+ExecStart=/usr/bin/runuser -u quartz -- /usr/libexec/quartz-seed-gems
+RemainAfterExit=yes
+
+[Install]
+RequiredBy=gdm.service

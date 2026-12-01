@@ -1,0 +1,523 @@
+From 40d245a4ccb2a4f6353145fcd30e31ec1ea9ceec Mon Sep 17 00:00:00 2001
+From: parallelminds <you@example.com>
+Date: Tue, 1 Dec 2026 06:55:57 +0300
+Subject: [PATCH] Use quartz session interfaces in Console
+
+Resolve the interactive shell, monospace font, and proxy settings through libquartz. Keep custom shell preferences and explicit command execution, and avoid assuming a POSIX shell for command strings.
+---
+ meson.build           |   1 -
+ src/kgx-depot.c       |   6 +
+ src/kgx-proxy-info.c  | 271 ++++--------------------------------------
+ src/kgx-settings.c    |  26 ++--
+ src/kgx-system-info.c |  38 ++----
+ src/kgx-utils.c       |   7 +-
+ src/meson.build       |   2 +-
+ 7 files changed, 56 insertions(+), 295 deletions(-)
+
+diff --git a/meson.build b/meson.build
+index 4748630..2c52ff4 100644
+--- a/meson.build
++++ b/meson.build
+@@ -156,7 +156,6 @@ vte_dep = dependency('vte-2.91-gtk4', version: '>= 0.77.0')
+ gtk_dep = dependency('gtk4', version: '>= @0@'.format(gtk_min_ver))
+ gtop_dep = dependency('libgtop-2.0')
+ pcre_dep = dependency('libpcre2-8', version: '>= 10.32')
+-schemas_dep = dependency('gsettings-desktop-schemas')
+ 
+ subdir('data')
+ subdir('src')
+diff --git a/src/kgx-depot.c b/src/kgx-depot.c
+index 55e097c..ff67f32 100644
+--- a/src/kgx-depot.c
++++ b/src/kgx-depot.c
+@@ -24,6 +24,7 @@
+ 
+ #include <termios.h>
+ #include <unistd.h>
++#include <glib/gi18n.h>
+ 
+ #include "kgx-proxy-info.h"
+ #include "kgx-settings.h"
+@@ -337,6 +338,11 @@ kgx_depot_spawn (KgxDepot                 *self,
+     spawn_data->argv = g_strdupv ((char **) argv);
+   }
+   resolved_argv = spawn_data->argv;
++  if (resolved_argv == NULL) {
++    g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
++                             _("No interactive shell is configured for this quartz session"));
++    return;
++  }
+ 
+   if (G_UNLIKELY (env == NULL))  {
+     spawn_data->envv = g_get_environ ();
+diff --git a/src/kgx-proxy-info.c b/src/kgx-proxy-info.c
+index 6a73754..dcbd934 100644
+--- a/src/kgx-proxy-info.c
++++ b/src/kgx-proxy-info.c
+@@ -16,278 +16,55 @@
+  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
+-/**
+- * SECTION:kgx-proxy-info
+- * @short_description: An object with proxy details
+- * @title: KgxProxyInfo
+- *
+- * #KgxProxyInfo maps org.gnome.system.proxy to environmental variables
+- * when launching new sessions
+- *
+- * Note that whilst changes to system settings are tracked, they _cannot_ be
+- * applied existing terminals
+- *
+- * Only manual proxies are supported
+- */
+-
+ #include "kgx-config.h"
+ 
+ #include <gio/gio.h>
+-#include <gdesktop-enums.h>
++#include <quartz.h>
+ 
+ #include "kgx-proxy-info.h"
+ 
+-
+ struct _KgxProxyInfo {
+-  GObject            parent_instance;
+-
+-  GSettings         *settings;
+-  GSettings         *protocols[4];
+-  gulong             changed_handler[4];
+-
+-  GDesktopProxyMode  mode;
+-
+-  GHashTable        *environ;
+-};
+-
+-
+-static char *proxy_scheme[] = {
+-  "http",
+-  "http",
+-  "http",
+-  "socks",
+-};
+-
+-
+-static char *proxy_variable[] = {
+-  "http_proxy",
+-  "https_proxy",
+-  "ftp_proxy",
+-  "all_proxy",
++  GObject parent_instance;
+ };
+ 
+-
+-typedef enum {
+-  HTTP = 0,
+-  HTTPS,
+-  FTP,
+-  SOCKS,
+-} Protocol;
+-
+-
+ G_DEFINE_TYPE (KgxProxyInfo, kgx_proxy_info, G_TYPE_OBJECT)
+ 
+-
+-static void
+-kgx_proxy_info_dispose (GObject *object)
+-{
+-  KgxProxyInfo *self = KGX_PROXY_INFO (object);
+-
+-  G_STATIC_ASSERT (G_N_ELEMENTS (self->protocols) ==
+-                   G_N_ELEMENTS (self->changed_handler));
+-
+-  g_clear_object (&self->settings);
+-
+-  for (int i = 0; i < G_N_ELEMENTS (self->protocols); i++) {
+-    g_clear_signal_handler (&self->changed_handler[i], self->protocols[i]);
+-    g_clear_object (&self->protocols[i]);
+-  }
+-
+-  g_clear_pointer (&self->environ, g_hash_table_unref);
+-
+-  G_OBJECT_CLASS (kgx_proxy_info_parent_class)->dispose (object);
+-}
+-
+-
+ static void
+ kgx_proxy_info_class_init (KgxProxyInfoClass *klass)
+ {
+-  GObjectClass *object_class = G_OBJECT_CLASS (klass);
+-
+-  object_class->dispose = kgx_proxy_info_dispose;
+-}
+-
+-
+-/**
+- * env_set_both:
+- * @self: the #KgxProxyInfo
+- * @key: (transfer none): the lower case key name
+- * @value: (transfer full): the value to set
+- *
+- * Set both upper and lower case variants of @key to @value
+- */
+-static void
+-env_set_both (KgxProxyInfo *self,
+-              const char   *key,
+-              char         *value)
+-{
+-  if (!value)
+-    return;
+-
+-  g_hash_table_replace (self->environ,
+-                        g_strdup (key),
+-                        g_strdup (value));
+-  g_hash_table_replace (self->environ,
+-                        g_ascii_strup (key, -1),
+-                        value);
+-}
+-
+-
+-static void
+-handle_protocol (KgxProxyInfo *self,
+-                 Protocol      protocol)
+-{
+-  g_autoptr (GUri) uri = NULL;
+-  g_autofree char *host = NULL;
+-  g_autofree char *user = NULL;
+-  g_autofree char *password = NULL;
+-  int port = -1;
+-  GSettings *settings = self->protocols[protocol];
+-
+-  host = g_settings_get_string (settings, "host");
+-  port = g_settings_get_int (settings, "port");
+-
+-  if (!host || !host[0] || port == 0) {
+-    g_hash_table_remove (self->environ, proxy_variable[protocol]);
+-    return;
+-  }
+-
+-  if (G_UNLIKELY (protocol == HTTP &&
+-                  g_settings_get_boolean (settings,
+-                                          "use-authentication"))) {
+-
+-    user = g_settings_get_string (settings, "authentication-user");
+-    password = g_settings_get_string (settings, "authentication-password");
+-  }
+-
+-  uri = g_uri_build_with_user (G_URI_FLAGS_NONE,
+-                               proxy_scheme[protocol],
+-                               user && user[0] ? user : NULL,
+-                               password && password[0] ? password : NULL,
+-                               NULL,
+-                               host,
+-                               port,
+-                               "",
+-                               NULL,
+-                               NULL);
+-
+-  env_set_both (self, proxy_variable[protocol], g_uri_to_string (uri));
+-}
+-
+-
+-static void
+-handle_ignored (KgxProxyInfo *self)
+-{
+-  g_autoptr (GString) value = NULL;
+-  g_auto (GStrv) hosts = NULL;
+-
+-  g_settings_get (self->settings, "ignore-hosts", "^as", &hosts);
+-  if (hosts == NULL) {
+-    return;
+-  }
+-
+-  value = g_string_sized_new (100);
+-  for (int i = 0; hosts[i] != NULL; ++i) {
+-    if (i > 0) {
+-      g_string_append_c (value, ',');
+-    }
+-    g_string_append (value, hosts[i]);
+-  }
+-
+-  env_set_both (self,
+-                "no_proxy",
+-                g_string_free (g_steal_pointer (&value), FALSE));
+-}
+-
+-
+-static void
+-manual_settings_changed (GSettings *settings, const char *key, KgxProxyInfo *self)
+-{
+-  g_hash_table_remove_all (self->environ);
+-
+-  for (int i = 0; i < G_N_ELEMENTS (self->protocols); i++) {
+-    handle_protocol (self, i);
+-  }
+-
+-  handle_ignored (self);
+-}
+-
+-
+-static void
+-proxy_settings_changed (GSettings *settings, const char *key, KgxProxyInfo *self)
+-{
+-  GDesktopProxyMode mode = g_settings_get_enum (settings, "mode");
+-
+-  if (mode == self->mode) {
+-    return;
+-  }
+-
+-  switch (mode) {
+-    case G_DESKTOP_PROXY_MODE_MANUAL:
+-      for (int i = 0; i < G_N_ELEMENTS (self->changed_handler); i++) {
+-        self->changed_handler[i] =
+-          g_signal_connect (self->protocols[i],
+-                            "changed", G_CALLBACK (manual_settings_changed),
+-                            self);
+-      }
+-      manual_settings_changed (NULL, NULL, self);
+-      break;
+-    case G_DESKTOP_PROXY_MODE_AUTO:
+-      g_info ("Can't handle auto proxy");
+-    case G_DESKTOP_PROXY_MODE_NONE:
+-      for (int i = 0; i < G_N_ELEMENTS (self->changed_handler); i++) {
+-        g_clear_signal_handler (&self->changed_handler[i], self->protocols[i]);
+-      }
+-      g_hash_table_remove_all (self->environ);
+-      break;
+-    default:
+-      g_return_if_reached ();
+-  }
++  (void) klass;
+ }
+ 
+-
+ static void
+ kgx_proxy_info_init (KgxProxyInfo *self)
+ {
+-  self->settings = g_settings_new ("org.gnome.system.proxy");
+-
+-  self->protocols[HTTP] = g_settings_get_child (self->settings, "http");
+-  self->protocols[HTTPS] = g_settings_get_child (self->settings, "https");
+-  self->protocols[FTP] = g_settings_get_child (self->settings, "ftp");
+-  self->protocols[SOCKS] = g_settings_get_child (self->settings, "socks");
+-
+-  self->environ = g_hash_table_new_full (g_str_hash,
+-                                         g_str_equal,
+-                                         g_free,
+-                                         g_free);
+-
+-  g_signal_connect (self->settings,
+-                    "changed", G_CALLBACK (proxy_settings_changed),
+-                    self);
+-  proxy_settings_changed (self->settings, NULL, self);
++  (void) self;
+ }
+ 
+-
+-/**
+- * kgx_proxy_info_apply_to_environ:
+- * @self: the #KgxProxyInfo
+- * @env: (out caller-allocates): an environment to modify
+- *
+- * Add the users current proxy settings to @env
+- */
++/* The session supplies the proxy policy for subsequently launched commands. */
+ void
+-kgx_proxy_info_apply_to_environ (KgxProxyInfo   *self,
+-                                 char         ***env)
++kgx_proxy_info_apply_to_environ (KgxProxyInfo *self,
++                                char       ***env)
+ {
+-  GHashTableIter iter;
+-  char *key, *value;
++  static const char *const names[][2] = {
++    { "http_proxy", "HTTP_PROXY" }, { "https_proxy", "HTTPS_PROXY" },
++    { "ftp_proxy", "FTP_PROXY" }, { "all_proxy", "ALL_PROXY" },
++    { "no_proxy", "NO_PROXY" },
++  };
+ 
+   g_return_if_fail (KGX_IS_PROXY_INFO (self));
+ 
+-  g_hash_table_iter_init (&iter, self->environ);
+-  while (g_hash_table_iter_next (&iter,
+-                                 (gpointer *) &key,
+-                                 (gpointer *) &value)) {
+-    *env = g_environ_setenv (*env, key, value, TRUE);
++  for (size_t i = 0; i < G_N_ELEMENTS (names); i++) {
++    size_t size = 0;
++    g_autofree char *value = NULL;
++
++    if (quartz_session_proxy (names[i][0], NULL, &size) != QUARTZ_OK)
++      continue;
++    value = g_malloc (size);
++    if (quartz_session_proxy (names[i][0], value, &size) != QUARTZ_OK)
++      continue;
++
++    *env = g_environ_setenv (*env, names[i][0], value, TRUE);
++    *env = g_environ_setenv (*env, names[i][1], value, TRUE);
+   }
+ }
+diff --git a/src/kgx-settings.c b/src/kgx-settings.c
+index e3a7c7d..2071e7d 100644
+--- a/src/kgx-settings.c
++++ b/src/kgx-settings.c
+@@ -19,7 +19,8 @@
+ #include "kgx-config.h"
+ 
+ #include <gio/gio.h>
+-#include <vte/vte.h>
++#include <gtk/gtk.h>
++#include <quartz.h>
+ 
+ #include "kgx-livery-manager.h"
+ #include "kgx-livery.h"
+@@ -629,7 +630,7 @@ kgx_settings_reset_scale (KgxSettings *self)
+ 
+ /**
+  * kgx_settings_get_shell:
+- * Return: (transfer full):
++ * Return: (transfer full) (nullable): the configured command, if available
+  */
+ GStrv
+ kgx_settings_get_shell (KgxSettings *self)
+@@ -637,6 +638,7 @@ kgx_settings_get_shell (KgxSettings *self)
+   g_autofree char *user_shell = NULL;
+   g_auto (GStrv) shell = NULL;
+   g_auto (GStrv) custom_shell = NULL;
++  size_t shell_size = 0;
+ 
+   g_return_val_if_fail (KGX_IS_SETTINGS (self), NULL);
+ 
+@@ -646,22 +648,14 @@ kgx_settings_get_shell (KgxSettings *self)
+     return g_steal_pointer (&custom_shell);
+   }
+ 
+-  user_shell = vte_get_user_shell ();
+-
+-  if (G_LIKELY (user_shell)) {
+-    shell = g_new0 (char *, 2);
+-    shell[0] = g_steal_pointer (&user_shell);
+-    shell[1] = NULL;
+-
+-    return g_steal_pointer (&shell);
+-  }
++  if (quartz_session_shell (NULL, &shell_size) != QUARTZ_OK)
++    return NULL;
++  user_shell = g_malloc (shell_size);
++  if (quartz_session_shell (user_shell, &shell_size) != QUARTZ_OK)
++    return NULL;
+ 
+-  /* We could probably do something other than /bin/sh */
+   shell = g_new0 (char *, 2);
+-  shell[0] = g_strdup ("/bin/sh");
+-  shell[1] = NULL;
+-  g_warning ("No Shell! Defaulting to “%s”", shell[0]);
+-
++  shell[0] = g_steal_pointer (&user_shell);
+   return g_steal_pointer (&shell);
+ }
+ 
+diff --git a/src/kgx-system-info.c b/src/kgx-system-info.c
+index 1124473..602c9a1 100644
+--- a/src/kgx-system-info.c
++++ b/src/kgx-system-info.c
+@@ -20,17 +20,13 @@
+ 
+ #include <gio/gio.h>
+ #include <pango/pango.h>
++#include <quartz.h>
+ 
+ #include "kgx-system-info.h"
+ 
+-#define INTERFACE_SETTINGS_SCHEMA "org.gnome.desktop.interface"
+-#define MONOSPACE_FONT_KEY_NAME "monospace-font-name"
+-
+-
+ struct _KgxSystemInfo {
+   GObject parent;
+ 
+-  GSettings *desktop_interface;
+   PangoFontDescription *monospace_font;
+ };
+ 
+@@ -50,7 +46,6 @@ kgx_system_info_dispose (GObject *object)
+ {
+   KgxSystemInfo *self = KGX_SYSTEM_INFO (object);
+ 
+-  g_clear_object (&self->desktop_interface);
+   g_clear_pointer (&self->monospace_font, pango_font_description_free);
+ 
+   G_OBJECT_CLASS (kgx_system_info_parent_class)->dispose (object);
+@@ -92,27 +87,18 @@ kgx_system_info_class_init (KgxSystemInfoClass *klass)
+ }
+ 
+ 
+-static void
+-monospace_changed (GSettings     *settings,
+-                   const char    *key,
+-                   KgxSystemInfo *self)
+-{
+-  g_autofree char *font = g_settings_get_string (self->desktop_interface,
+-                                                 MONOSPACE_FONT_KEY_NAME);
+-
+-  g_clear_pointer (&self->monospace_font, pango_font_description_free);
+-  self->monospace_font = pango_font_description_from_string (font);
+-
+-  g_object_notify_by_pspec (G_OBJECT (self), pspecs[PROP_MONOSPACE_FONT]);
+-}
+-
+-
+ static void
+ kgx_system_info_init (KgxSystemInfo *self)
+ {
+-  self->desktop_interface = g_settings_new (INTERFACE_SETTINGS_SCHEMA);
+-  g_signal_connect_object (self->desktop_interface,
+-                           "changed::" MONOSPACE_FONT_KEY_NAME, G_CALLBACK (monospace_changed),
+-                           self, G_CONNECT_DEFAULT);
+-  monospace_changed (self->desktop_interface, MONOSPACE_FONT_KEY_NAME, self);
++  size_t size = 0;
++  g_autofree char *font = NULL;
++
++  if (quartz_session_monospace_font (NULL, &size) == QUARTZ_OK) {
++    font = g_malloc (size);
++    if (quartz_session_monospace_font (font, &size) == QUARTZ_OK) {
++      self->monospace_font = pango_font_description_from_string (font);
++      return;
++    }
++  }
++  self->monospace_font = pango_font_description_from_string ("Monospace 11");
+ }
+diff --git a/src/kgx-utils.c b/src/kgx-utils.c
+index de8690d..65efa3e 100644
+--- a/src/kgx-utils.c
++++ b/src/kgx-utils.c
+@@ -53,10 +53,9 @@ process_single_arg (const char *const raw_arg)
+     argv = g_new0 (char *, 2);
+     g_set_str (&argv[0], bin);
+   } else {
+-    argv = g_new0 (char *, 4);
+-    g_set_str (&argv[0], "/bin/sh");
+-    g_set_str (&argv[1], "-c");
+-    g_set_str (&argv[2], bin);
++    /* The quartz session shell need not accept POSIX command strings. */
++    argv = g_new0 (char *, 2);
++    g_set_str (&argv[0], raw_arg);
+   }
+ 
+   return g_steal_pointer (&argv);
+diff --git a/src/meson.build b/src/meson.build
+index cb13a84..fab7828 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -66,7 +66,7 @@ kgx_deps = [
+   adw_dep,
+   vte_dep,
+   pcre_dep,
+-  schemas_dep,
++  dependency('libquartz', version: '>= 0.1'),
+   kgx_pids_dep,
+   cc.find_library('m', required: false),
+ ]
+-- 
+2.55.0.windows.5
+

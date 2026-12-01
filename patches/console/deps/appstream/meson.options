@@ -1,0 +1,6 @@
+-Dsystemd=false
+-Dgir=false
+-Dstemming=false
+-Ddocs=false
+-Dapidocs=false
+-Dinstall-docs=false

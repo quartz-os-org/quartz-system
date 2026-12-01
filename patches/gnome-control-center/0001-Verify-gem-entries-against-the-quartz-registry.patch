@@ -1,0 +1,76 @@
+From 52645c61b811451505f694e93f77c8c223edb875 Mon Sep 17 00:00:00 2001
+From: parallelminds <you@example.com>
+Date: Tue, 1 Dec 2026 11:17:29 +0300
+Subject: [PATCH] Verify gem entries against the quartz registry
+
+Leave native application discovery and malcontent policy in place. Check the quartz registry for desktop entries published by its gem adapter.
+---
+ panels/applications/cc-applications-panel.c | 20 ++++++++++++++++++++
+ panels/applications/meson.build             |  2 +-
+ 2 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/panels/applications/cc-applications-panel.c b/panels/applications/cc-applications-panel.c
+index 4e22e9f..8bbbb8c 100644
+--- a/panels/applications/cc-applications-panel.c
++++ b/panels/applications/cc-applications-panel.c
+@@ -28,6 +28,7 @@
+ #endif
+ 
+ #include <gio/gdesktopappinfo.h>
++#include <quartz.h>
+ 
+ #include "cc-application-shortcut-dialog.h"
+ #include "cc-applications-panel.h"
+@@ -1477,10 +1478,20 @@ compare_rows (gconstpointer a, gconstpointer b, gpointer data)
+     return g_utf8_collate (key1, key2);
+ }
+ 
++static void
++remember_registered_gem (const quartz_gem_registration *registration,
++                         void                          *data)
++{
++    GHashTable *gems = data;
++    g_hash_table_add (gems, g_strdup (registration->id));
++}
++
+ static void
+ populate_applications (CcApplicationsPanel *self)
+ {
+     g_autolist(GAppInfo) infos = NULL;
++    g_autoptr(GHashTable) gems = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++    quartz_result registry = quartz_gem_foreach (remember_registered_gem, gems);
+     GList *l;
+ 
+     g_list_store_remove_all (G_LIST_STORE (self->app_model));
+@@ -1501,6 +1512,15 @@ populate_applications (CcApplicationsPanel *self)
+         if (self->app_filter != NULL && !mct_app_filter_is_appinfo_allowed (self->app_filter, info))
+             continue;
+ #endif
++        if (G_IS_DESKTOP_APP_INFO (info)) {
++            g_autofree char *gem_id =
++                g_desktop_app_info_get_string (G_DESKTOP_APP_INFO (info), "X-Quartz-Gem-ID");
++
++            /* The adapter's desktop file is only a projection of the registry. */
++            if (gem_id != NULL &&
++                (registry != QUARTZ_OK || !g_hash_table_contains (gems, gem_id)))
++                continue;
++        }
+ 
+         g_list_store_insert_sorted (G_LIST_STORE (self->app_model), info, compare_rows, NULL);
+     }
+diff --git a/panels/applications/meson.build b/panels/applications/meson.build
+index 8fdffd3..635f720 100644
+--- a/panels/applications/meson.build
++++ b/panels/applications/meson.build
+@@ -60,7 +60,7 @@ install_data(
+   install_dir : control_center_datadir + '/dbus-1/interfaces',
+ )
+ 
+-deps = common_deps + [keyboard_shortcuts_dep]
++deps = common_deps + [keyboard_shortcuts_dep, dependency('libquartz', version: '>= 0.1')]
+ 
+ if host_is_linux
+   deps += mm_dep
+-- 
+2.55.0.windows.5
+

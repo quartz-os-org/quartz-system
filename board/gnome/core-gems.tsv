@@ -1,0 +1,11 @@
+# Gem ID                         GNOME desktop ID
+org.gnome.console                org.gnome.Console
+org.gnome.nautilus               org.gnome.Nautilus
+org.gnome.settings               org.gnome.Settings
+org.gnome.systemmonitor          org.gnome.SystemMonitor
+org.gnome.texteditor             org.gnome.TextEditor
+org.gnome.calculator             org.gnome.Calculator
+org.gnome.diskutility            org.gnome.DiskUtility
+org.gnome.logs                   org.gnome.Logs
+org.gnome.baobab                 org.gnome.baobab
+org.gnome.clocks                 org.gnome.clocks

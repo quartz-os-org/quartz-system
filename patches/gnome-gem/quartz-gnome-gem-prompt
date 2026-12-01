@@ -1,0 +1,40 @@
+#!/usr/bin/gjs
+
+imports.gi.versions.Gtk = '4.0';
+const {Gio, Gtk} = imports.gi;
+const System = imports.system;
+
+if (ARGV.length !== 2)
+    System.exit(2);
+
+const app = new Gtk.Application({
+    application_id: 'org.quartz.GemPrompt',
+    flags: Gio.ApplicationFlags.NON_UNIQUE,
+});
+let choice = 2;
+
+app.connect('activate', () => {
+    const dialog = new Gtk.MessageDialog({
+        text: 'Open or install this gem?',
+        secondary_text: ARGV[0] + '\n' + ARGV[1],
+        use_markup: false,
+        secondary_use_markup: false,
+        message_type: Gtk.MessageType.QUESTION,
+        modal: true,
+    });
+    app.add_window(dialog);
+    dialog.add_button('Cancel', Gtk.ResponseType.CANCEL);
+    dialog.add_button('Launch', 0);
+    dialog.add_button('Install and Launch', 1);
+    dialog.set_default_response(0);
+    dialog.connect('response', (_, response) => {
+        if (response === 0 || response === 1)
+            choice = response;
+        dialog.destroy();
+        app.quit();
+    });
+    dialog.present();
+});
+
+app.run([]);
+System.exit(choice);

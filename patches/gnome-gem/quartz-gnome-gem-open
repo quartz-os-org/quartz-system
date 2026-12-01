@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+bin=$(dirname "$0")
+export PATH="$bin:$PATH"
+export QUARTZ_GEM_PROMPT="$bin/quartz-gnome-gem-prompt"
+if [ "$#" -eq 2 ] && [ "$1" = '--id' ]; then
+    exec gem launch-id "$2"
+fi
+if [ "$#" -eq 1 ]; then
+    exec gem open "$1"
+fi
+exit 2

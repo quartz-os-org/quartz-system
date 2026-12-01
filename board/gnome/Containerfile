@@ -1,0 +1,16 @@
+ARG FEDORA_IMAGE
+FROM ${FEDORA_IMAGE}
+
+# Install one coherent GNOME stack and the services needed for a local session.
+RUN dnf -y --setopt=install_weak_deps=False install \
+        gdm gnome-session gnome-settings-daemon gnome-shell nautilus malcontent-control \
+        dbus-broker systemd-udev systemd-pam \
+        mesa-dri-drivers mesa-libEGL mesa-libgbm \
+        google-noto-sans-fonts glibc-langpack-en \
+        iproute NetworkManager openssl shadow-utils squashfs-tools sudo util-linux \
+    && test -x /usr/lib/systemd/systemd-userdbd \
+    && dnf clean all
+
+# Supply upstream artwork and the input method that GNOME Shell invokes.
+RUN dnf -y --setopt=install_weak_deps=False install gnome-backgrounds ibus cracklib-dicts \
+    && dnf clean all

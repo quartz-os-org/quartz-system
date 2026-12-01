@@ -1,0 +1,2 @@
+# Console uses AppStream metadata, which does not require its systemd device backend.
+0001-Allow-a-private-AppStream-library-build-without-docu.patch

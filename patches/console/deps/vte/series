@@ -1,0 +1,1 @@
+# VTE supplies the PTY directly when its optional systemd scope support is off.

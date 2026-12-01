@@ -95,10 +95,75 @@ Each artifact under `out/releases/` contains `kernel`, `rootfs.tar`,
 `release`, and `SHA256SUMS`. Stage and boot those artifacts with the
 [Quartz deployment manager](https://github.com/quartz-os-org/quartz-deploy).
 
-## Release build handoff
+## Live ISO
 
-The source build produces `out/images/bzImage`, `rootfs.ext2`, and
-`rootfs.tar`. These inputs have been tested in QEMU. A bootable ISO still
-needs an image assembly target and bootloader configuration. The current
-VM scripts boot the kernel directly. Release builds should pin the commit
-of this repository and the Buildroot 2026.02 source they use.
+Build the x86-64 preview on Linux from an extracted Buildroot 2026.02 tree.
+Install fakeroot, cpio, xorriso, mtools, grub-common, grub-pc-bin and
+grub-efi-amd64-bin for image assembly.
+
+```sh
+guile deploy.scm /path/to/buildroot-2026.02 system.scm
+bash build-iso.sh out/images out/quartz-x86_64.iso
+iso=out/quartz-x86_64.iso
+python3 board/iso/smoke.py "$iso"
+python3 board/iso/smoke.py "$iso" --uefi /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
+qemu-system-x86_64 -m 1024 -cdrom "$iso" -boot d -serial stdio \
+    -vga none -device virtio-vga -device virtio-tablet-pci -nic none
+```
+
+The ISO boots a live session in RAM. Log in as `root` with no password and
+start Weston with `sh /etc/quartz/start-desktop.sh`. QEMU runs with networking
+disabled in the example. Treat this image as a VM preview. Secure Boot,
+installation, and persistence are outside the scope of this ISO.
+
+GitHub Actions builds from the checked-out revision and a checksum-pinned
+Buildroot archive. It uploads the ISO, SHA-256 checksum, and build information
+after both firmware boot checks pass. Pushing a `preview-*` tag runs the same
+checks before publishing a GitHub prerelease.
+
+## Offline app provisioning for the GNOME preview
+
+`deploy-gnome.scm` accepts a Linux-built gem CLI followed by one or more
+trusted `.gem` files after its existing password-file argument. The
+assembler validates the bundles and includes them in the release image.
+The preview home service installs them as the user through the normal
+registration path before the login screen. It writes a receipt in the
+user's persistent home after all installs succeed, so later boots do
+not reinstall apps the user has removed.
+
+This is the preload input to the installer work. The existing
+`build-iso.sh` still builds the separate Buildroot live preview. The GNOME
+release artifact continues to use the QEMU deployment path.
+
+The [core app list](board/gnome/core-gems.tsv) names the gem IDs and their
+upstream desktop IDs. The complete app set is staged with
+`board/gnome/fetch-core-gems.py`. Pass a two-column file containing each
+gem ID and its exact released version, the repository URL, its trusted
+public key, and the gem tools. The command only publishes the staging
+directory after every download verifies. Pass the resulting `.gem` files
+to the GNOME assembler for offline registration.
+
+Console 48.0.1 is available on the official vein remote. The preview uses
+the same bundle for online installation and offline seeding. Files and
+Settings still use the image's native packages. In the preview, their
+ELF dependency chains reach systemd and udev through
+`libgnome-desktop-4`; Settings also reaches systemd through
+`libaccountsservice`. The migration needs adapters for hardware database
+lookups, application unit lookup, and session enumeration and monitoring.
+The Settings gem must also retain the existing malcontent integration.
+
+## System package repository
+
+The system manager will use its own repository address, signing key, and
+catalog format. A system catalog identifies the hardware target and release
+channel. Each package record identifies a versioned system component and
+includes its artifact URL, size, checksum, and required and provided
+interfaces. A system catalog may contain base deployments, subsystem
+runtimes, or supported desktop and init components.
+
+The master manager passes the requested Lisp configuration to the system
+manager. The system manager verifies the system catalog and resolves the
+component set before downloading artifacts. The resolved set is recorded
+with the staged deployment so it can be reproduced during recovery.
+Subsystem runtime records also carry the immutable build ID referenced by
+gems. The system package repository client is pending.
