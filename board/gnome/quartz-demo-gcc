@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+bundle="$HOME/Applications/org.quartz.gcc.gem"
+if [ ! -f "$bundle" ]; then
+    echo 'Install GCC from vein with gem install gcc.' >&2
+    exit 1
+fi
+exec quartz-gem-runner "$bundle" org.quartz.gcc bin/gcc "$@"

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Scheme Shell
+Exec=/usr/libexec/quartz-demo-shell
+Icon=utilities-terminal
+Categories=System;TerminalEmulator;
+OnlyShowIn=GNOME;

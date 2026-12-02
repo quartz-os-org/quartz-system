@@ -1,0 +1,9 @@
+gnome-calculator-51.1-1.fc45.x86_64
+gnome-disk-utility-46.1-9.fc45.x86_64
+gnome-control-center-51.2.1-1.fc45.x86_64
+malcontent-control-0.14.0-8.fc45.x86_64
+gnome-system-monitor-51.1-1.fc45.x86_64
+gnome-text-editor-51.0-1.fc45.x86_64
+gnome-logs-50.0-6.fc45.x86_64
+baobab-50.0-5.fc45.x86_64
+gnome-clocks-51.0-1.fc45.x86_64

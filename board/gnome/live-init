@@ -1,0 +1,44 @@
+#!/bin/busybox sh
+set -eu
+export PATH=/bin
+
+fail() {
+    echo "quartz live: $*" >&2
+    exec busybox sleep 86400
+}
+
+busybox mount -t devtmpfs devtmpfs /dev || fail 'cannot mount /dev'
+busybox mount -t proc proc /proc || fail 'cannot mount /proc'
+busybox mount -t sysfs sysfs /sys || fail 'cannot mount /sys'
+busybox mount -t tmpfs -o mode=0755 tmpfs /run || fail 'cannot mount /run'
+live=/run/quartz-live
+busybox mkdir -p "$live/media" "$live/base" "$live/upper" "$live/work"
+
+# The x86-64 QEMU target boots from an emulated optical drive.
+found=no
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    for device in /dev/sr*; do
+        [ -b "$device" ] || continue
+        if busybox mount -t iso9660 -o ro "$device" "$live/media"; then
+            if [ -f "$live/media/boot/quartz-root.squashfs" ]; then
+                found=yes
+                break 2
+            fi
+            busybox umount "$live/media" || fail 'cannot release unrelated media'
+        fi
+    done
+    busybox sleep 1
+done
+[ "$found" = yes ] || fail 'cannot find the quartz CD-ROM'
+
+busybox mount -t squashfs -o loop,ro "$live/media/boot/quartz-root.squashfs" \
+    "$live/base" || fail 'cannot mount the live base'
+busybox mount -t overlay overlay \
+    -o "lowerdir=$live/base,upperdir=$live/upper,workdir=$live/work" \
+    /newroot || fail 'cannot mount the RAM overlay'
+
+for directory in dev proc sys run; do
+    busybox mount --move "/$directory" "/newroot/$directory" || \
+        fail "cannot move /$directory into the live root"
+done
+exec busybox switch_root /newroot /usr/lib/systemd/systemd

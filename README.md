@@ -123,6 +123,10 @@ checks before publishing a GitHub prerelease.
 
 ## Offline app provisioning for the GNOME preview
 
+The x86-64 GNOME live demo uses a separate ISO build. It starts GNOME directly
+and keeps session writes in RAM. The [live demo build notes](board/gnome/README.md#live-demo-iso)
+describe the preinstalled gems, Scheme shell, and vein test.
+
 `deploy-gnome.scm` accepts a Linux-built gem CLI followed by one or more
 trusted `.gem` files after its existing password-file argument. The
 assembler validates the bundles and includes them in the release image.

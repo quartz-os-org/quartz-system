@@ -1,0 +1,4 @@
+#!/bin/sh
+# Open the Scheme shell in the same Console gem installed for the session.
+exec quartz-gem-runner "$HOME/Applications/org.gnome.console.gem" \
+    org.gnome.console usr/bin/kgx -- /usr/bin/quartz

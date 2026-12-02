@@ -10,3 +10,4 @@ org.gnome.diskutility            org.gnome.DiskUtility
 org.gnome.logs                   org.gnome.Logs
 org.gnome.baobab                 org.gnome.baobab
 org.gnome.clocks                 org.gnome.clocks
+org.gnome.software               org.gnome.Software

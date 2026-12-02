@@ -1,0 +1,12 @@
+-Dtests=false
+-Dman=false
+-Dpackagekit=false
+-Dpolkit=false
+-Dfwupd=false
+-Dflatpak=false
+-Dwebapps=false
+-Dhardcoded_foss_webapps=false
+-Dhardcoded_proprietary_webapps=false
+-Dgudev=false
+-Dgtk_doc=false
+-Dsysprof=disabled

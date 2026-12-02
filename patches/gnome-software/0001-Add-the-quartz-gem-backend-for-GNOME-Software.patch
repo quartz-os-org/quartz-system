@@ -1,0 +1,267 @@
+From 99553714f975cf85cd84aca1202377238785d30d Mon Sep 17 00:00:00 2001
+From: quartz os <quartz-os@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 06:25:52 +0300
+Subject: [PATCH] Add the quartz gem backend for GNOME Software
+
+---
+ plugins/meson.build               |   1 +
+ plugins/quartz/gs-plugin-quartz.c | 202 ++++++++++++++++++++++++++++++
+ plugins/quartz/meson.build        |   7 ++
+ src/gs-application.c              |   6 +-
+ 4 files changed, 215 insertions(+), 1 deletion(-)
+ create mode 100644 plugins/quartz/gs-plugin-quartz.c
+ create mode 100644 plugins/quartz/meson.build
+
+diff --git a/plugins/meson.build b/plugins/meson.build
+index a108e47..98bdebf 100644
+--- a/plugins/meson.build
++++ b/plugins/meson.build
+@@ -8,6 +8,7 @@ plugin_libs = [
+ ]
+ 
+ subdir('core')
++subdir('quartz')
+ subdir('dpkg')
+ subdir('dummy')
+ subdir('fedora-langpacks')
+diff --git a/plugins/quartz/gs-plugin-quartz.c b/plugins/quartz/gs-plugin-quartz.c
+new file mode 100644
+index 0000000..3df44bf
+--- /dev/null
++++ b/plugins/quartz/gs-plugin-quartz.c
+@@ -0,0 +1,202 @@
++#include <gnome-software.h>
++#include <quartz.h>
++
++struct _GsPluginQuartz {
++	GsPlugin parent_instance;
++};
++
++G_DECLARE_FINAL_TYPE (GsPluginQuartz, gs_plugin_quartz, GS, PLUGIN_QUARTZ, GsPlugin)
++G_DEFINE_TYPE (GsPluginQuartz, gs_plugin_quartz, GS_TYPE_PLUGIN)
++
++static const gchar gcc_id[] = "org.quartz.gcc";
++
++G_MODULE_EXPORT GType
++gs_plugin_query_type (void)
++{
++	return gs_plugin_quartz_get_type ();
++}
++
++static void
++read_gcc_registration (const quartz_gem_registration *registration, void *user_data)
++{
++	if (g_str_equal (registration->id, gcc_id)) {
++		gchar **version = user_data;
++		g_free (*version);
++		*version = g_strdup (registration->version);
++	}
++}
++
++static GsApp *
++new_gcc_app (GsPlugin *plugin, const gchar *installed_version)
++{
++	GsApp *app = gs_app_new (gcc_id);
++	g_autoptr(GIcon) icon = g_themed_icon_new ("applications-development");
++
++	/* The demo offers GCC on demand. The gem client verifies its release. */
++	gs_app_set_management_plugin (app, plugin);
++	gs_app_set_scope (app, AS_COMPONENT_SCOPE_USER);
++	gs_app_set_kind (app, AS_COMPONENT_KIND_DESKTOP_APP);
++	gs_app_set_name (app, GS_APP_QUALITY_NORMAL, "GCC");
++	gs_app_set_summary (app, GS_APP_QUALITY_NORMAL, "GNU Compiler Collection");
++	gs_app_set_description (app, GS_APP_QUALITY_NORMAL,
++	                       "Compile C programs from the quartz Scheme shell.");
++	gs_app_set_origin (app, "vein");
++	gs_app_set_origin_ui (app, "vein");
++	gs_app_set_license (app, GS_APP_QUALITY_NORMAL, "GPL-3.0-or-later");
++	gs_app_add_icon (app, icon);
++	gs_app_add_quirk (app, GS_APP_QUIRK_NOT_LAUNCHABLE);
++	gs_app_set_state (app, installed_version != NULL ? GS_APP_STATE_INSTALLED : GS_APP_STATE_AVAILABLE);
++	if (installed_version != NULL)
++		gs_app_set_version (app, installed_version);
++	return app;
++}
++
++static gboolean
++matches_keywords (const gchar * const *keywords)
++{
++	for (gsize i = 0; keywords[i] != NULL; i++) {
++		g_autofree gchar *word = g_utf8_casefold (keywords[i], -1);
++		if (strstr ("gcc gnu compiler collection development org.quartz.gcc vein", word) == NULL)
++			return FALSE;
++	}
++	return TRUE;
++}
++
++static void
++list_apps_async (GsPlugin *plugin, GsAppQuery *query, GsPluginListAppsFlags flags,
++		 GsPluginEventCallback event_callback, gpointer event_data,
++		 GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
++{
++	g_autoptr(GTask) task = g_task_new (plugin, cancellable, callback, user_data);
++	g_autoptr(GsAppList) list = gs_app_list_new ();
++	g_autofree gchar *installed_version = NULL;
++	const gchar * const *keywords;
++	GsAppQueryTristate installed;
++
++	if (query == NULL || gs_app_query_get_n_properties_set (query) != 1) {
++		g_task_return_pointer (task, g_steal_pointer (&list), g_object_unref);
++		return;
++	}
++	keywords = gs_app_query_get_keywords (query);
++	installed = gs_app_query_get_is_installed (query);
++	quartz_gem_foreach (read_gcc_registration, &installed_version);
++	if ((keywords != NULL && matches_keywords (keywords)) ||
++	    (installed == GS_APP_QUERY_TRISTATE_TRUE && installed_version != NULL) ||
++	    gs_app_query_get_is_curated (query) == GS_APP_QUERY_TRISTATE_TRUE) {
++		g_autoptr(GsApp) app = new_gcc_app (plugin, installed_version);
++		gs_app_list_add (list, app);
++	}
++	g_task_return_pointer (task, g_steal_pointer (&list), g_object_unref);
++}
++
++static GsAppList *
++list_apps_finish (GsPlugin *plugin, GAsyncResult *result, GError **error)
++{
++	return g_task_propagate_pointer (G_TASK (result), error);
++}
++
++static void
++gem_command_finished (GObject *object, GAsyncResult *result, gpointer user_data)
++{
++	g_autoptr(GTask) task = user_data;
++	GSubprocess *process = G_SUBPROCESS (object);
++	GsApp *app = g_task_get_task_data (task);
++	g_autoptr(GError) error = NULL;
++	g_autofree gchar *diagnostic = NULL;
++	g_autofree gchar *installed_version = NULL;
++
++	/* Read registration again even on failure, since the CLI owns the state. */
++	gboolean completed = g_subprocess_communicate_utf8_finish (process, result, NULL, &diagnostic, &error);
++	quartz_gem_foreach (read_gcc_registration, &installed_version);
++	gs_app_set_state (app, installed_version != NULL ? GS_APP_STATE_INSTALLED : GS_APP_STATE_AVAILABLE);
++	if (installed_version != NULL)
++		gs_app_set_version (app, installed_version);
++	if (!completed)
++		g_task_return_error (task, g_steal_pointer (&error));
++	else if (!g_subprocess_get_successful (process))
++		g_task_return_new_error (task, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_FAILED,
++		                         "%s", diagnostic != NULL && *diagnostic != '\0' ? g_strstrip (diagnostic) : "gem command failed");
++	else
++		g_task_return_boolean (task, TRUE);
++}
++
++static void
++gem_command_async (GsPlugin *plugin, GsAppList *apps, gboolean install,
++		   GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
++{
++	g_autoptr(GTask) task = g_task_new (plugin, cancellable, callback, user_data);
++	g_autoptr(GSubprocess) process = NULL;
++	g_autoptr(GError) error = NULL;
++	GsApp *app;
++
++	if (g_task_return_error_if_cancelled (task))
++		return;
++	if (gs_app_list_length (apps) != 1 ||
++	    g_strcmp0 (gs_app_get_id (gs_app_list_index (apps, 0)), gcc_id) != 0) {
++		g_task_return_new_error (task, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_NOT_SUPPORTED,
++		                         "This preview only offers GCC from vein");
++		return;
++	}
++	app = gs_app_list_index (apps, 0);
++	process = g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
++	                            &error, "/usr/bin/gem", install ? "install" : "remove", gcc_id, NULL);
++	if (process == NULL) {
++		g_task_return_error (task, g_steal_pointer (&error));
++		return;
++	}
++	gs_app_set_state (app, install ? GS_APP_STATE_INSTALLING : GS_APP_STATE_REMOVING);
++	g_task_set_task_data (task, g_object_ref (app), g_object_unref);
++
++	/* Once started, wait for the CLI to settle the transaction before reporting state. */
++	g_task_set_check_cancellable (task, FALSE);
++	g_subprocess_communicate_utf8_async (process, NULL, NULL, gem_command_finished, g_steal_pointer (&task));
++}
++
++static void
++install_apps_async (GsPlugin *plugin, GsAppList *apps, GsPluginInstallAppsFlags flags,
++		    GsPluginProgressCallback progress, gpointer progress_data,
++		    GsPluginEventCallback event, gpointer event_data,
++		    GsPluginAppNeedsUserActionCallback user_action, gpointer action_data,
++		    GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
++{
++	if (flags & (GS_PLUGIN_INSTALL_APPS_FLAGS_NO_DOWNLOAD | GS_PLUGIN_INSTALL_APPS_FLAGS_NO_APPLY)) {
++		g_autoptr(GTask) task = g_task_new (plugin, cancellable, callback, user_data);
++		g_task_return_new_error (task, GS_PLUGIN_ERROR, GS_PLUGIN_ERROR_NOT_SUPPORTED,
++		                         "The demo gem client installs directly from vein");
++		return;
++	}
++	gem_command_async (plugin, apps, TRUE, cancellable, callback, user_data);
++}
++
++static void
++uninstall_apps_async (GsPlugin *plugin, GsAppList *apps, GsPluginUninstallAppsFlags flags,
++		      GsPluginProgressCallback progress, gpointer progress_data,
++		      GsPluginEventCallback event, gpointer event_data,
++		      GsPluginAppNeedsUserActionCallback user_action, gpointer action_data,
++		      GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
++{
++	gem_command_async (plugin, apps, FALSE, cancellable, callback, user_data);
++}
++
++static gboolean
++gem_command_finish (GsPlugin *plugin, GAsyncResult *result, GError **error)
++{
++	return g_task_propagate_boolean (G_TASK (result), error);
++}
++
++static void
++gs_plugin_quartz_init (GsPluginQuartz *self)
++{
++}
++
++static void
++gs_plugin_quartz_class_init (GsPluginQuartzClass *klass)
++{
++	GsPluginClass *plugin_class = GS_PLUGIN_CLASS (klass);
++	plugin_class->list_apps_async = list_apps_async;
++	plugin_class->list_apps_finish = list_apps_finish;
++	plugin_class->install_apps_async = install_apps_async;
++	plugin_class->install_apps_finish = gem_command_finish;
++	plugin_class->uninstall_apps_async = uninstall_apps_async;
++	plugin_class->uninstall_apps_finish = gem_command_finish;
++}
+diff --git a/plugins/quartz/meson.build b/plugins/quartz/meson.build
+new file mode 100644
+index 0000000..22fece6
+--- /dev/null
++++ b/plugins/quartz/meson.build
+@@ -0,0 +1,7 @@
++shared_module(
++  'gs_plugin_quartz',
++  sources : 'gs-plugin-quartz.c',
++  install : true,
++  install_dir : plugin_dir,
++  dependencies : plugin_libs + [dependency('libquartz')],
++)
+diff --git a/src/gs-application.c b/src/gs-application.c
+index 95c3051..1374527 100644
+--- a/src/gs-application.c
++++ b/src/gs-application.c
+@@ -1251,7 +1251,11 @@ gs_application_startup (GApplication *application)
+ 		plugin_allowlist = g_strsplit (tmp, ",", -1);
+ 
+ 	app->plugin_loader = gs_plugin_loader_new (g_application_get_dbus_connection (application), NULL);
+-	if (g_file_test (LOCALPLUGINDIR, G_FILE_TEST_EXISTS))
++	/* A gem supplies plugins from its verified, extracted payload. */
++	const gchar *bundle_plugins = g_getenv ("QUARTZ_SOFTWARE_PLUGIN_DIR");
++	if (bundle_plugins != NULL && g_path_is_absolute (bundle_plugins))
++		gs_plugin_loader_add_location (app->plugin_loader, bundle_plugins);
++	else if (g_file_test (LOCALPLUGINDIR, G_FILE_TEST_EXISTS))
+ 		gs_plugin_loader_add_location (app->plugin_loader, LOCALPLUGINDIR);
+ 
+ 	gs_shell_search_provider_setup (app->search_provider, app->plugin_loader);
+-- 
+2.47.3
+
