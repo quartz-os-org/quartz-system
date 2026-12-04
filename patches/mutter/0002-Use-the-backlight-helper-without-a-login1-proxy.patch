@@ -1,0 +1,26 @@
+From d573c8f87b64ff059cb89d0691354021ec2a6297 Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Fri, 4 Dec 2026 20:16:00 +0300
+Subject: [PATCH] Use the backlight helper when the launcher has no login1
+ proxy
+
+---
+ src/backends/meta-backlight-sysfs.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/backends/meta-backlight-sysfs.c b/src/backends/meta-backlight-sysfs.c
+index 22050e4..01bf2be 100644
+--- a/src/backends/meta-backlight-sysfs.c
++++ b/src/backends/meta-backlight-sysfs.c
+@@ -285,6 +285,8 @@ get_session_proxy (MetaBackend *backend)
+     return NULL;
+ 
+   session_proxy = meta_launcher_get_session_proxy (launcher);
++  if (!session_proxy)
++    return NULL;
+ 
+   if (!meta_dbus_login1_session_call_set_brightness_sync (session_proxy,
+                                                           "", "", 0,
+-- 
+2.47.3
+

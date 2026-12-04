@@ -1,0 +1,57 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include <quartz.h>
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+int main(void)
+{
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    char expected[32], address[64];
+    snprintf(expected, sizeof expected, "/run/user/%u", (unsigned)getuid());
+    if (!runtime || strcmp(runtime, expected) != 0)
+        return 2;
+    snprintf(address, sizeof address, "--address=unix:path=%s/bus", expected);
+
+    int channel[2];
+    if (pipe(channel) < 0)
+        return 1;
+    pid_t child = fork();
+    if (child == 0) {
+        close(channel[0]);
+        if (dup2(channel[1], STDOUT_FILENO) < 0)
+            _exit(126);
+        close(channel[1]);
+        execl("/usr/bin/dbus-daemon", "dbus-daemon", "--session", "--nofork",
+              address, "--print-address=1", (char *)NULL);
+        _exit(127);
+    }
+    close(channel[1]);
+    if (child < 0) {
+        close(channel[0]);
+        return 1;
+    }
+
+    /* The daemon prints its address after it has a listening socket. */
+    char line[256];
+    size_t used = 0;
+    while (used < sizeof line && read(channel[0], &line[used], 1) == 1) {
+        if (line[used++] == '\n')
+            break;
+    }
+    close(channel[0]);
+    if (!used || line[used - 1] != '\n' || quartz_service_ready() != QUARTZ_OK)
+        return 1;
+
+    int status;
+    pid_t reaped;
+    do {
+        reaped = waitpid(child, &status, 0);
+    } while (reaped < 0 && errno == EINTR);
+    return reaped == child && WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}

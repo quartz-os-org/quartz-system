@@ -1,0 +1,8 @@
+-Dquartz-session-registration=true
+-Dquartz-session-launcher=true
+-Dx11-support=false
+-Dselinux=disabled
+-Dplymouth=disabled
+-Dsystemd-journal=false
+-Dsystemdsystemunitdir=no
+-Dsystemduserunitdir=no

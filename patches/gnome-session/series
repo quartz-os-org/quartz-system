@@ -1,0 +1,2 @@
+0001-Send-session-manager-readiness-through-libquartz.patch
+0002-Use-the-supervised-session-bus-for-the-quartz-init-worker.patch

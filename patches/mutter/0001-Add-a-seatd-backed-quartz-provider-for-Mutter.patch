@@ -1,0 +1,394 @@
+From df6f886fd13b37be0ef9fac4eee6ad2c554165fe Mon Sep 17 00:00:00 2001
+From: quartz patches <patches@quartz.invalid>
+Date: Fri, 4 Dec 2026 20:12:04 +0300
+Subject: [PATCH] Add a seatd-backed quartz provider for Mutter
+
+---
+ config.h.meson                         |   2 +
+ meson.build                            |   5 +
+ meson.options                          |   2 +
+ src/backends/meta-launcher.c           | 138 +++++++++++++++++++++++++
+ src/backends/meta-launcher.h           |   3 +
+ src/backends/native/meta-device-pool.c |  29 ++++++
+ src/meson.build                        |   4 +
+ 7 files changed, 183 insertions(+)
+
+diff --git a/config.h.meson b/config.h.meson
+index 5e7e09b..5a0959f 100644
+--- a/config.h.meson
++++ b/config.h.meson
+@@ -118,3 +118,5 @@
+ 
+ /* Whether ASan testing is enabled */
+ #mesondefine HAVE_ASAN_TESTS
++
++#mesondefine HAVE_QUARTZ_SEAT
+diff --git a/meson.build b/meson.build
+index cecc3c7..5f6ea25 100644
+--- a/meson.build
++++ b/meson.build
+@@ -685,6 +685,11 @@ cdata.set_quoted('MUTTER_LOCALEDIR', localedir)
+ cdata.set_quoted('MUTTER_LIBEXECDIR', libexecdir)
+ cdata.set_quoted('MUTTER_PKGDATADIR', pkgdatadir)
+ 
++if get_option('quartz-seat')
++  quartz_seat_dep = dependency('libseat')
++  cdata.set('HAVE_QUARTZ_SEAT', true)
++endif
++
+ config_h = configure_file(
+   input: 'config.h.meson',
+   output: 'config.h',
+diff --git a/meson.options b/meson.options
+index 4f8c0c9..e77f7f5 100644
+--- a/meson.options
++++ b/meson.options
+@@ -183,3 +183,5 @@ option('devkit',
+   value: 'auto',
+   description: 'Compositor and shell software development kit'
+ )
++
++option('quartz-seat', type: 'boolean', value: false, description: 'Use the quartz single-seat seatd provider')
+diff --git a/src/backends/meta-launcher.c b/src/backends/meta-launcher.c
+index 8ebf9ce..9c8f91c 100644
+--- a/src/backends/meta-launcher.c
++++ b/src/backends/meta-launcher.c
+@@ -30,6 +30,10 @@
+ #include <string.h>
+ #include <unistd.h>
+ #include <systemd/sd-login.h>
++#ifdef HAVE_QUARTZ_SEAT
++#include <glib-unix.h>
++#include <libseat.h>
++#endif
+ 
+ #include "backends/meta-backend-private.h"
+ #include "backends/meta-dbus-utils.h"
+@@ -55,6 +59,11 @@ struct _MetaLauncher
+   MetaDBusLogin1Session *session_proxy;
+   MetaDBusLogin1Seat *seat_proxy;
+ 
++#ifdef HAVE_QUARTZ_SEAT
++  struct libseat *quartz_seat;
++  GMutex quartz_lock;
++  guint quartz_source;
++#endif
+   gboolean session_active;
+   gboolean have_control;
+ };
+@@ -87,6 +96,14 @@ meta_launcher_dispose (GObject *object)
+ {
+   MetaLauncher *launcher = META_LAUNCHER (object);
+ 
++#ifdef HAVE_QUARTZ_SEAT
++  g_clear_handle_id (&launcher->quartz_source, g_source_remove);
++  if (launcher->quartz_seat)
++    {
++      libseat_close_seat (launcher->quartz_seat);
++      launcher->quartz_seat = NULL;
++    }
++#endif
+   if (launcher->have_control && launcher->session_proxy)
+     {
+       meta_dbus_login1_session_call_release_control_sync (launcher->session_proxy,
+@@ -100,12 +117,25 @@ meta_launcher_dispose (GObject *object)
+   G_OBJECT_CLASS (meta_launcher_parent_class)->dispose (object);
+ }
+ 
++#ifdef HAVE_QUARTZ_SEAT
++static void
++meta_launcher_finalize (GObject *object)
++{
++  MetaLauncher *launcher = META_LAUNCHER (object);
++  g_mutex_clear (&launcher->quartz_lock);
++  G_OBJECT_CLASS (meta_launcher_parent_class)->finalize (object);
++}
++#endif
++
+ static void
+ meta_launcher_class_init (MetaLauncherClass *klass)
+ {
+   GObjectClass *object_class = G_OBJECT_CLASS (klass);
+ 
+   object_class->dispose = meta_launcher_dispose;
++#ifdef HAVE_QUARTZ_SEAT
++  object_class->finalize = meta_launcher_finalize;
++#endif
+   object_class->get_property = meta_launcher_get_property;
+ 
+   obj_props[PROP_SESSION_ACTIVE] =
+@@ -120,6 +150,9 @@ meta_launcher_class_init (MetaLauncherClass *klass)
+ static void
+ meta_launcher_init (MetaLauncher *launcher)
+ {
++#ifdef HAVE_QUARTZ_SEAT
++  g_mutex_init (&launcher->quartz_lock);
++#endif
+ }
+ 
+ static MetaDBusLogin1Session *
+@@ -452,6 +485,62 @@ on_active_changed (MetaDBusLogin1Session *session,
+   sync_active (self);
+ }
+ 
++#ifdef HAVE_QUARTZ_SEAT
++static void
++quartz_seat_enabled (struct libseat *seat, void *data)
++{
++  MetaLauncher *launcher = data;
++  launcher->session_active = TRUE;
++}
++
++static void
++quartz_seat_disabled (struct libseat *seat, void *data)
++{
++  /* This profile ends the compositor on seat loss so it cannot retain
++   * revoked devices. A future multi-VT profile must reopen them on resume. */
++  g_warning ("Quartz seat lost; terminating the graphical session");
++  _exit (EXIT_FAILURE);
++}
++
++static const struct libseat_seat_listener quartz_seat_listener = {
++  .enable_seat = quartz_seat_enabled,
++  .disable_seat = quartz_seat_disabled,
++};
++
++static gboolean
++dispatch_quartz_seat (int fd, GIOCondition condition, gpointer data)
++{
++  MetaLauncher *launcher = data;
++  g_autoptr (GMutexLocker) locker = g_mutex_locker_new (&launcher->quartz_lock);
++  if ((condition & (G_IO_ERR | G_IO_HUP)) || libseat_dispatch (launcher->quartz_seat, 0) < 0)
++    {
++      g_warning ("Quartz seat broker disconnected");
++      _exit (EXIT_FAILURE);
++    }
++  return G_SOURCE_CONTINUE;
++}
++
++int
++meta_launcher_open_quartz_device (MetaLauncher *launcher, const char *path, int *fd)
++{
++  if (!launcher || !launcher->quartz_seat)
++    {
++      errno = ENODEV;
++      return -1;
++    }
++  g_autoptr (GMutexLocker) locker = g_mutex_locker_new (&launcher->quartz_lock);
++  return libseat_open_device (launcher->quartz_seat, path, fd);
++}
++
++void
++meta_launcher_close_quartz_device (MetaLauncher *launcher, int device_id)
++{
++  g_autoptr (GMutexLocker) locker = g_mutex_locker_new (&launcher->quartz_lock);
++  if (libseat_close_device (launcher->quartz_seat, device_id) < 0)
++    g_warning ("Could not close quartz seat device: %m");
++}
++#endif
++
+ MetaLauncher *
+ meta_launcher_new (MetaBackend  *backend,
+                    GError      **error)
+@@ -461,6 +550,36 @@ meta_launcher_new (MetaBackend  *backend,
+   g_autoptr (MetaDBusLogin1Seat) seat_proxy = NULL;
+   g_autoptr (GError) local_error = NULL;
+ 
++#ifdef HAVE_QUARTZ_SEAT
++  if (g_strcmp0 (g_getenv ("LIBSEAT_BACKEND"), "seatd") != 0)
++    {
++      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                           "The quartz seat requires the seatd backend");
++      return NULL;
++    }
++  launcher = g_object_new (META_TYPE_LAUNCHER, NULL);
++  launcher->backend = backend;
++  launcher->quartz_seat = libseat_open_seat (&quartz_seat_listener, launcher);
++  if (!launcher->quartz_seat ||
++      libseat_dispatch (launcher->quartz_seat, 1000) < 0 ||
++      !launcher->session_active)
++    {
++      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                           "Could not obtain an active quartz seat");
++      return NULL;
++    }
++  int fd = libseat_get_fd (launcher->quartz_seat);
++  if (fd < 0)
++    {
++      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                           "Could not monitor the quartz seat");
++      return NULL;
++    }
++  launcher->quartz_source = g_unix_fd_add (fd, G_IO_IN | G_IO_ERR | G_IO_HUP,
++                                          dispatch_quartz_seat, launcher);
++  return g_steal_pointer (&launcher);
++#endif
++
+   session_proxy = get_session_proxy (NULL, error);
+   if (!session_proxy)
+     return NULL;
+@@ -496,6 +615,17 @@ meta_launcher_activate_vt (MetaLauncher  *launcher,
+                            signed char    vt,
+                            GError       **error)
+ {
++#ifdef HAVE_QUARTZ_SEAT
++  if (launcher->quartz_seat)
++    {
++      g_autoptr (GMutexLocker) locker = g_mutex_locker_new (&launcher->quartz_lock);
++      if (libseat_switch_session (launcher->quartz_seat, vt) == 0)
++        return TRUE;
++      g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
++                   "Could not switch quartz VT: %m");
++      return FALSE;
++    }
++#endif
+   g_assert (launcher->seat_proxy);
+ 
+   return meta_dbus_login1_seat_call_switch_to_sync (launcher->seat_proxy,
+@@ -514,6 +644,10 @@ gboolean
+ meta_launcher_take_control (MetaLauncher  *launcher,
+                             GError       **error)
+ {
++#ifdef HAVE_QUARTZ_SEAT
++  if (launcher->quartz_seat)
++    return launcher->session_active;
++#endif
+   if (!meta_dbus_login1_session_call_take_control_sync (launcher->session_proxy,
+                                                         FALSE,
+                                                         NULL,
+@@ -527,6 +661,10 @@ meta_launcher_take_control (MetaLauncher  *launcher,
+ const char *
+ meta_launcher_get_seat_id (MetaLauncher *launcher)
+ {
++#ifdef HAVE_QUARTZ_SEAT
++  if (launcher->quartz_seat)
++    return libseat_seat_name (launcher->quartz_seat);
++#endif
+   if (!launcher->seat_proxy)
+     return NULL;
+ 
+diff --git a/src/backends/meta-launcher.h b/src/backends/meta-launcher.h
+index 9e8b177..45bd7b9 100644
+--- a/src/backends/meta-launcher.h
++++ b/src/backends/meta-launcher.h
+@@ -48,3 +48,6 @@ META_EXPORT_TEST
+ MetaDBusLogin1Session * meta_launcher_get_session_proxy (MetaLauncher *launcher);
+ 
+ MetaBackend * meta_launcher_get_backend (MetaLauncher *launcher);
++
++int meta_launcher_open_quartz_device (MetaLauncher *launcher, const char *path, int *fd);
++void meta_launcher_close_quartz_device (MetaLauncher *launcher, int device_id);
+diff --git a/src/backends/native/meta-device-pool.c b/src/backends/native/meta-device-pool.c
+index 33bbbf8..12bd8e5 100644
+--- a/src/backends/native/meta-device-pool.c
++++ b/src/backends/native/meta-device-pool.c
+@@ -42,6 +42,9 @@ struct _MetaDeviceFile
+   int major;
+   int minor;
+   int fd;
++#ifdef HAVE_QUARTZ_SEAT
++  int quartz_device;
++#endif
+   MetaDeviceFileFlags flags;
+   uint32_t tags[META_DEVICE_FILE_N_TAGS];
+ };
+@@ -181,6 +184,7 @@ find_device_file_from_path (MetaDevicePool *pool,
+   return NULL;
+ }
+ 
++#ifndef HAVE_QUARTZ_SEAT
+ static gboolean
+ take_device (MetaDBusLogin1Session  *session_proxy,
+              int                     dev_major,
+@@ -212,6 +216,8 @@ take_device (MetaDBusLogin1Session  *session_proxy,
+   return TRUE;
+ }
+ 
++#endif
++
+ static gboolean
+ get_device_info_from_path (const char *path,
+                            int        *out_major,
+@@ -239,6 +245,9 @@ meta_device_pool_open (MetaDevicePool       *pool,
+   MetaDeviceFile *file;
+   int major = -1, minor = -1;
+   int fd;
++#ifdef HAVE_QUARTZ_SEAT
++  int quartz_device = -1;
++#endif
+ 
+   locker = g_mutex_locker_new (&pool->mutex);
+ 
+@@ -265,6 +274,16 @@ meta_device_pool_open (MetaDevicePool       *pool,
+                   "Opening and taking control of device file '%s'",
+                   path);
+ 
++#ifdef HAVE_QUARTZ_SEAT
++      quartz_device = meta_launcher_open_quartz_device (meta_backend_get_launcher (pool->backend),
++                                                         path, &fd);
++      if (quartz_device < 0)
++        {
++          g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
++                       "Quartz seat could not open device '%s': %m", path);
++          return NULL;
++        }
++#else
+       if (!pool->session_proxy)
+         {
+           g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+@@ -274,6 +293,7 @@ meta_device_pool_open (MetaDevicePool       *pool,
+ 
+       if (!take_device (pool->session_proxy, major, minor, &fd, NULL, error))
+         return NULL;
++#endif
+     }
+   else
+     {
+@@ -305,6 +325,9 @@ meta_device_pool_open (MetaDevicePool       *pool,
+     }
+ 
+   file = meta_device_file_new (pool, path, major, minor, fd, flags);
++#ifdef HAVE_QUARTZ_SEAT
++  file->quartz_device = quartz_device;
++#endif
+   pool->files = g_list_prepend (pool->files, file);
+ 
+   return file;
+@@ -326,6 +349,11 @@ release_device_file (MetaDevicePool *pool,
+ 
+   pool->files = g_list_remove (pool->files, file);
+ 
++#ifdef HAVE_QUARTZ_SEAT
++  if (file->quartz_device >= 0)
++    meta_launcher_close_quartz_device (meta_backend_get_launcher (pool->backend),
++                                       file->quartz_device);
++#else
+   if (file->flags & META_DEVICE_FILE_FLAG_TAKE_CONTROL)
+     {
+       MetaDBusLogin1Session *session_proxy;
+@@ -353,6 +381,7 @@ release_device_file (MetaDevicePool *pool,
+                   file->path);
+     }
+ 
++#endif
+   close (file->fd);
+ 
+   meta_device_file_free (file);
+diff --git a/src/meson.build b/src/meson.build
+index 60970ce..0bf2e70 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -31,6 +31,10 @@ mutter_pkg_private_deps = [
+   libdrm_dep,
+ ]
+ 
++if get_option('quartz-seat')
++  mutter_pkg_private_deps += [quartz_seat_dep]
++endif
++
+ if have_gnome_desktop
+   mutter_pkg_private_deps += [
+     gnome_desktop_dep,
+-- 
+2.47.3
+

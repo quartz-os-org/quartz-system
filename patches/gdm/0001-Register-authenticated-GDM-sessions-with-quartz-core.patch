@@ -1,0 +1,139 @@
+From 7b75526f6c3aca38c967e70c293bac5f2fbec6b3 Mon Sep 17 00:00:00 2001
+From: quartz patches <patches@quartz.invalid>
+Date: Fri, 4 Dec 2026 19:59:52 +0300
+Subject: [PATCH] Register authenticated GDM sessions with quartz-core
+
+---
+ daemon/gdm-session-worker.c | 53 +++++++++++++++++++++++++++++++++++++
+ daemon/meson.build          |  4 +++
+ meson.build                 |  4 +++
+ meson_options.txt           |  1 +
+ 4 files changed, 62 insertions(+)
+
+diff --git a/daemon/gdm-session-worker.c b/daemon/gdm-session-worker.c
+index 9c777c4..5af1802 100644
+--- a/daemon/gdm-session-worker.c
++++ b/daemon/gdm-session-worker.c
+@@ -21,6 +21,10 @@
+ 
+ #include "config.h"
+ 
++#ifdef HAVE_QUARTZ_SESSION_REGISTRATION
++#include <quartz.h>
++#endif
++
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <fcntl.h>
+@@ -144,6 +148,9 @@ struct _GdmSessionWorker
+         char             *username;
+         char             *log_file;
+         char             *session_id;
++#ifdef HAVE_QUARTZ_SESSION_REGISTRATION
++        uint32_t          quartz_session;
++#endif
+         char             *session_id_of_caller;
+         uid_t             uid;
+         gid_t             gid;
+@@ -1182,6 +1189,19 @@ gdm_session_worker_uninitialize_pam (GdmSessionWorker *worker,
+         gdm_session_worker_get_username (worker, NULL);
+ 
+         if (worker->state >= GDM_SESSION_WORKER_STATE_SESSION_OPENED) {
++#ifdef HAVE_QUARTZ_SESSION_REGISTRATION
++                if (worker->quartz_session != 0) {
++                        quartz_connection *connection = NULL;
++                        quartz_result result = quartz_open (&connection);
++
++                        if (result == QUARTZ_OK)
++                                result = quartz_session_end (connection, worker->uid, worker->quartz_session);
++                        quartz_close (connection);
++                        if (result != QUARTZ_OK)
++                                g_warning ("Could not end quartz session %u", worker->quartz_session);
++                        worker->quartz_session = 0;
++                }
++#endif
+                 pam_close_session (worker->pam_handle, 0);
+                 gdm_session_auditor_report_logout (worker->auditor);
+         } else {
+@@ -2376,6 +2396,39 @@ gdm_session_worker_open_session (GdmSessionWorker  *worker,
+         g_debug ("GdmSessionWorker: state SESSION_OPENED");
+         gdm_session_worker_set_state (worker, GDM_SESSION_WORKER_STATE_SESSION_OPENED);
+ 
++#ifdef HAVE_QUARTZ_SESSION_REGISTRATION
++        {
++                quartz_connection *connection = NULL;
++                quartz_result result = quartz_open (&connection);
++
++                if (result == QUARTZ_OK)
++                        result = quartz_session_register (connection, worker->uid, &worker->quartz_session);
++                quartz_close (connection);
++                if (result != QUARTZ_OK) {
++                        g_set_error_literal (error,
++                                             GDM_SESSION_WORKER_ERROR,
++                                             GDM_SESSION_WORKER_ERROR_OPENING_SESSION,
++                                             "Unable to register the authenticated quartz session");
++                        error_code = PAM_SESSION_ERR;
++                        goto out;
++                }
++
++                g_autofree char *entry = g_strdup_printf ("QUARTZ_SESSION_ID=%u", worker->quartz_session);
++                error_code = pam_putenv (worker->pam_handle, entry);
++                if (error_code == PAM_SUCCESS) {
++                        g_autofree char *runtime = g_strdup_printf ("XDG_RUNTIME_DIR=/run/user/%u", worker->uid);
++                        error_code = pam_putenv (worker->pam_handle, runtime);
++                }
++                if (error_code != PAM_SUCCESS) {
++                        g_set_error_literal (error,
++                                             GDM_SESSION_WORKER_ERROR,
++                                             GDM_SESSION_WORKER_ERROR_OPENING_SESSION,
++                                             pam_strerror (worker->pam_handle, error_code));
++                        goto out;
++                }
++        }
++#endif
++
+         session_id = gdm_session_worker_get_environment_variable (worker, "XDG_SESSION_ID");
+ 
+         if (session_id != NULL) {
+diff --git a/daemon/meson.build b/daemon/meson.build
+index 2f8783a..8a849be 100644
+--- a/daemon/meson.build
++++ b/daemon/meson.build
+@@ -134,6 +134,10 @@ if have_adt
+   gdm_session_worker_src += 'gdm-session-solaris-auditor.c'
+ endif
+ 
++if get_option('quartz-session-registration')
++  gdm_session_worker_deps += [dependency('libquartz')]
++endif
++
+ gdm_session_worker = executable('gdm-session-worker',
+   gdm_session_worker_src,
+   dependencies: gdm_session_worker_deps,
+diff --git a/meson.build b/meson.build
+index 2a4360f..6977963 100644
+--- a/meson.build
++++ b/meson.build
+@@ -254,6 +254,10 @@ conf.set('HAVE_UT_UT_TV', utmp_has_tv_field)
+ conf.set('HAVE_UT_UT_SYSLEN', utmp_has_syslen_field)
+ conf.set('HAVE_SYS_FSUID_H', cc.has_header('sys/fsuid.h'))
+ conf.set('HAVE_SYS_SOCKIO_H', cc.has_header('sys/sockio.h'))
++if get_option('quartz-session-registration')
++  conf.set('HAVE_QUARTZ_SESSION_REGISTRATION', true)
++endif
++
+ configure_file(output: 'config.h', configuration: conf)
+ 
+ # Subdirs
+diff --git a/meson_options.txt b/meson_options.txt
+index 1edac30..eef9f02 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -32,3 +32,4 @@ option('systemduserunitdir', type: 'string', value: '', description: 'Directory
+ option('x11-support', type: 'boolean', value: true, description: 'Enable support for x11 sessions.')
+ option('working-dir', type: 'string', value: '', description: 'Working directory.')
+ option('dyn-home-dir', type: 'string', value: '', description: 'Parent directory for dynamic user home directories')
++option('quartz-session-registration', type: 'boolean', value: false, description: 'register authenticated logins with quartz-core')
+-- 
+2.47.3
+

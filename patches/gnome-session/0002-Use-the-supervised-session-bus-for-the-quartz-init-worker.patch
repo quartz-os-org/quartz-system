@@ -1,0 +1,134 @@
+From 411d9420d3dd2cc5f42b9b14744c8f9f0d01b8af Mon Sep 17 00:00:00 2001
+From: quartz patches <patches@quartz.invalid>
+Date: Fri, 4 Dec 2026 20:04:54 +0300
+Subject: [PATCH] Use the supervised session bus for the quartz init worker
+
+---
+ gnome-session/leader-quartz.c | 94 +++++++++++++++++++++++++++++++++++
+ gnome-session/meson.build     |  9 ++--
+ 2 files changed, 99 insertions(+), 4 deletions(-)
+ create mode 100644 gnome-session/leader-quartz.c
+
+diff --git a/gnome-session/leader-quartz.c b/gnome-session/leader-quartz.c
+new file mode 100644
+index 0000000..8876fc1
+--- /dev/null
++++ b/gnome-session/leader-quartz.c
+@@ -0,0 +1,94 @@
++#include <gio/gio.h>
++#include <glib-unix.h>
++#include <signal.h>
++
++#define SESSION_MANAGER "org.gnome.SessionManager"
++#define SESSION_MANAGER_PATH "/org/gnome/SessionManager"
++
++typedef struct {
++        GMainLoop *loop;
++        gboolean seen_manager;
++        gboolean failed;
++} Leader;
++
++static gboolean
++stop_leader (gpointer data)
++{
++        Leader *leader = data;
++        g_main_loop_quit (leader->loop);
++        return G_SOURCE_CONTINUE;
++}
++
++static gboolean
++check_startup (gpointer data)
++{
++        Leader *leader = data;
++
++        if (!leader->seen_manager) {
++                g_warning ("The supervised GNOME Session service did not appear");
++                leader->failed = TRUE;
++                g_main_loop_quit (leader->loop);
++        }
++        return G_SOURCE_CONTINUE;
++}
++
++static void
++manager_appeared (GDBusConnection *bus, const char *name, const char *owner, gpointer data)
++{
++        Leader *leader = data;
++        leader->seen_manager = TRUE;
++}
++
++static void
++manager_vanished (GDBusConnection *bus, const char *name, gpointer data)
++{
++        Leader *leader = data;
++
++        if (leader->seen_manager || bus == NULL) {
++                leader->failed = TRUE;
++                g_main_loop_quit (leader->loop);
++        }
++}
++
++static void
++session_over (GDBusConnection *bus, const char *sender, const char *path,
++              const char *interface, const char *signal, GVariant *parameters,
++              gpointer data)
++{
++        stop_leader (data);
++}
++
++int
++main (void)
++{
++        g_autoptr (GError) error = NULL;
++        g_autoptr (GDBusConnection) bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &error);
++        if (!bus) {
++                g_warning ("Cannot connect to the GNOME session bus: %s", error->message);
++                return 1;
++        }
++
++        g_autoptr (GMainLoop) loop = g_main_loop_new (NULL, FALSE);
++        Leader leader = { .loop = loop };
++        /* GDM asks quartz-core to start the service graph before this worker
++         * runs. Exiting here returns control to GDM for session teardown. */
++        guint over = g_dbus_connection_signal_subscribe (bus, SESSION_MANAGER, SESSION_MANAGER,
++                                                         "SessionOver", SESSION_MANAGER_PATH,
++                                                         NULL, G_DBUS_SIGNAL_FLAGS_NONE,
++                                                         session_over, &leader, NULL);
++        guint watcher = g_bus_watch_name_on_connection (bus, SESSION_MANAGER,
++                                                        G_BUS_NAME_WATCHER_FLAGS_NONE,
++                                                        manager_appeared, manager_vanished,
++                                                        &leader, NULL);
++        guint timeout = g_timeout_add_seconds (15, check_startup, &leader);
++        guint term = g_unix_signal_add (SIGTERM, stop_leader, &leader);
++        guint interrupt = g_unix_signal_add (SIGINT, stop_leader, &leader);
++        g_main_loop_run (loop);
++
++        g_source_remove (interrupt);
++        g_source_remove (term);
++        g_source_remove (timeout);
++        g_bus_unwatch_name (watcher);
++        g_dbus_connection_signal_unsubscribe (bus, over);
++        return leader.failed ? 1 : 0;
++}
+diff --git a/gnome-session/meson.build b/gnome-session/meson.build
+index ae81605..cc4268b 100644
+--- a/gnome-session/meson.build
++++ b/gnome-session/meson.build
+@@ -19,10 +19,11 @@ executable(
+   install_dir: session_bindir
+ )
+ 
+-sources = files(
+-    'gsm-util.c',
+-    'leader-systemd.c',
+-)
++if get_option('quartz-readiness')
++  sources = files('leader-quartz.c')
++else
++  sources = files('gsm-util.c', 'leader-systemd.c')
++endif
+ 
+ executable(
+   meson.project_name() + '-init-worker',
+-- 
+2.47.3
+
