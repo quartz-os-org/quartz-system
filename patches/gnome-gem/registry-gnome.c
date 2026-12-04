@@ -1,4 +1,5 @@
 #include <quartz.h>
+#include "files-icon.h"
 
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -25,6 +26,9 @@ static void collect(const quartz_gem_registration *registration, void *data)
     g_autofree char *file = g_strdup_printf("%s%s.desktop", entry_prefix, id);
     g_autofree char *quoted = g_shell_quote(catalog->wrapper);
     g_autofree char *command = g_strdup_printf("%s --id %s", quoted, id);
+    g_autofree char *icon = g_strdup_printf("/usr/share/quartz/gem-icons/%s.svg", id);
+    gboolean has_icon = g_file_test(icon, G_FILE_TEST_IS_REGULAR);
+    quartz_gnome_files_icon(registration->bundle_path, has_icon ? icon : NULL);
 
     GKeyFile *entry = g_key_file_new();
     const char *section = G_KEY_FILE_DESKTOP_GROUP;
@@ -32,7 +36,7 @@ static void collect(const quartz_gem_registration *registration, void *data)
     g_key_file_set_string(entry, section, "Name", registration->name);
     g_key_file_set_string(entry, section, "Exec", command);
     g_key_file_set_string(entry, section, "TryExec", catalog->wrapper);
-    g_key_file_set_string(entry, section, "Icon", "application-x-executable");
+    g_key_file_set_string(entry, section, "Icon", has_icon ? icon : "application-x-executable");
     g_key_file_set_string(entry, section, "Categories", "Utility;");
     g_key_file_set_string(entry, section, "OnlyShowIn", "GNOME;");
     g_key_file_set_string(entry, section, "X-Quartz-Gem-ID", id);

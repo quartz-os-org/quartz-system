@@ -14,10 +14,10 @@ all: $(BUILD)/quartz-gnome-gem-registry
 $(BUILD):
 	mkdir -p "$@"
 
-$(BUILD)/quartz-gnome-gem-registry: registry-gnome.c $(SDK)/quartz.h $(SDK)/build/libquartz.so | $(BUILD)
+$(BUILD)/quartz-gnome-gem-registry: registry-gnome.c files-icon.c files-icon.h $(SDK)/quartz.h $(SDK)/build/libquartz.so | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c17 -Wall -Wextra -Wpedantic \
-		-I"$(SDK)" `$(PKG_CONFIG) --cflags glib-2.0` $(LDFLAGS) -o "$@" "$<" \
-		-L"$(SDK)/build" -lquartz `$(PKG_CONFIG) --libs glib-2.0` $(LDLIBS)
+		-I"$(SDK)" `$(PKG_CONFIG) --cflags gio-2.0` $(LDFLAGS) -o "$@" registry-gnome.c files-icon.c \
+		-L"$(SDK)/build" -lquartz `$(PKG_CONFIG) --libs gio-2.0` $(LDLIBS)
 
 install: all
 	install -Dm0755 "$(BUILD)/quartz-gnome-gem-registry" "$(DESTDIR)$(BINDIR)/quartz-gnome-gem-registry"

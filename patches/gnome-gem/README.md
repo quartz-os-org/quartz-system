@@ -6,6 +6,12 @@ and watches the per-user registry through libquartz. The core gem manager
 handles discovery and registration from Applications and has no GNOME
 dependency.
 
+The app grid and Files use the artwork staged under
+`/usr/share/quartz/gem-icons/`. The registry adapter sets the menu's desktop
+entry icon. The Files adapter sets the local file's GVfs custom icon and
+preserves any existing custom icon. Gems without staged artwork use the
+desktop's generic icon.
+
 Build libquartz beside quartz-system, then stage the adapter from the
 quartz-system root.
 

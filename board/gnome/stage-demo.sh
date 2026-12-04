@@ -16,12 +16,17 @@ mkdir -- "$stage"
 
 pins="$stage/usr/share/quartz/preview-runner"
 preloads="$stage/usr/share/quartz/preloaded"
-install -d "$pins" "$preloads"
+icons="$stage/usr/share/quartz/gem-icons"
+install -d "$pins" "$preloads" "$icons"
 while read -r id desktop; do
     case "$id" in ''|\#*) continue ;; esac
     bundle="$bundles/$id.gem"
     test "$("$gem" inspect "$bundle" | sed -n 's/^id: //p')" = "$id"
     install -m0644 "$bundle" "$preloads/$id.gem"
+    # Use the upstream app artwork from the same payload we preload.
+    unsquashfs -cat "$bundle" "usr/share/icons/hicolor/scalable/apps/$desktop.svg" \
+        > "$icons/$id.svg"
+    test -s "$icons/$id.svg"
     sha256sum -- "$bundle" | cut -d ' ' -f 1 > "$pins/$id.sha256"
 done < "$board/core-gems.tsv"
 
