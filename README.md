@@ -189,3 +189,7 @@ component set before downloading artifacts. The resolved set is recorded
 with the staged deployment so it can be reproduced during recovery.
 Subsystem runtime records also carry the immutable build ID referenced by
 gems. The system package repository client is pending.
+
+## License
+
+Original quartz code and documentation in this repository are available under the [MIT License](LICENSE). Third-party material and upstream-derived patches remain subject to their applicable licenses and notices. Components packaged in a quartz image retain their respective licenses.
