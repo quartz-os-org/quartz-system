@@ -190,6 +190,10 @@ with the staged deployment so it can be reproduced during recovery.
 Subsystem runtime records also carry the immutable build ID referenced by
 gems. The system package repository client is pending.
 
+## Contributing
+
+Read the [contribution guidelines](CONTRIBUTING.md) before proposing a change.
+
 ## License
 
 Original quartz code and documentation in this repository are available under the [MIT License](LICENSE). Third-party material and upstream-derived patches remain subject to their applicable licenses and notices. Components packaged in a quartz image retain their respective licenses.
