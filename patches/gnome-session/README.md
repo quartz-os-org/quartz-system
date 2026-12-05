@@ -56,3 +56,9 @@ QEMU seat. Verify garnet is PID 1, then verify login, display, keyboard,
 mouse, a registered gem launch, logout, and shutdown. Confirm the session
 releases its DRM and input access on logout and that quartz-core can read
 the boot log. Run this against the quartz providers.
+
+The quartz build excludes the systemd backend, control tool, and unit files.
+GNOME Session uses its existing fallback backend until quartz provides
+power and session-switching operations. D-Bus activation still works.
+The patched Shell calls Initialized when it reaches its compositor
+readiness hook. The graphical service graph still needs to launch Shell.

@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+profile=preview
+if [[ ${1:-} == --garnet ]]; then
+    profile=garnet
+    shift
+fi
+
 if [[ $# != 5 ]]; then
-    echo "Usage: $0 GNOME_RELEASE STATIC_BUSYBOX DEMO_STAGE GEM_CLI OUTPUT_ISO" >&2
+    echo "Usage: $0 [--garnet] GNOME_RELEASE STATIC_BUSYBOX DEMO_STAGE GEM_CLI OUTPUT_ISO" >&2
     exit 2
 fi
 if [[ $EUID != 0 ]]; then
@@ -55,6 +61,8 @@ bash -euo pipefail -c '
     rm -rf -- "$root/usr/share/quartz/preloaded"
     tar -C "$4" --owner=0 --group=0 -cf - . |
         tar --numeric-owner --same-owner --no-overwrite-dir -xf - -C "$root"
+    install -Dm0644 "$5" "$root/usr/share/quartz/core-gems.tsv"
+    install -Dm0755 "$8/seed-gems.sh" "$root/usr/libexec/quartz-seed-gems"
     update-mime-database -n "$root/usr/share/mime"
     # Keep the native integration files needed by the preview desktop while
     # showing the registered gems in the app grid.
@@ -65,7 +73,16 @@ bash -euo pipefail -c '
             sed -i "/^NoDisplay=/d; /^\[Desktop Entry\]/a NoDisplay=true" "$entry"
         fi
     done < "$5"
-    sed -i "/^\[daemon\]/a AutomaticLoginEnable=True\nAutomaticLogin=quartz" "$root/etc/gdm/custom.conf"
+    if [[ $6 == preview ]]; then
+        sed -i "/^\[daemon\]/a AutomaticLoginEnable=True\nAutomaticLogin=quartz" "$root/etc/gdm/custom.conf"
+    else
+        test -x "$root/usr/sbin/garnet"
+        test -x "$root/usr/libexec/quartz-core"
+        test -s "$root/etc/quartz/services.tsv"
+        install -Dm0755 "$7/session-env" "$root/usr/libexec/quartz/session-env"
+        install -Dm0755 "$7/desktop-session" "$root/usr/libexec/quartz/desktop-session"
+        python3 "$7/audit-garnet-root.py" "$root"
+    fi
     # The temporary root overlay already makes /var and /home writable.
     : > "$root/etc/fstab"
     sed -i "s/^PRETTY_NAME=.*/PRETTY_NAME=\"quartz GNOME live demo\"/" "$root/etc/os-release"
@@ -74,11 +91,15 @@ bash -euo pipefail -c '
     mksquashfs "$root" "$3" -comp zstd -Xcompression-level 5 \
         -noappend -processors 4 -no-progress -quiet
 ' quartz-live "$scratch/root" "$release/rootfs.tar" "$scratch/media/boot/quartz-root.squashfs" \
-    "$stage" "$board/core-gems.tsv"
+    "$stage" "$board/core-gems.tsv" "$profile" "$board/../garnet" "$board"
 
 install -Dm0755 "$busybox" "$scratch/initramfs/bin/busybox"
 install -m0755 "$board/live-init" "$scratch/initramfs/init"
 mkdir "$scratch/initramfs/"{dev,proc,sys,run,newroot}
+if [[ $profile == garnet ]]; then
+    mkdir "$scratch/initramfs/etc"
+    touch "$scratch/initramfs/etc/quartz-garnet-live"
+fi
 (
     cd "$scratch/initramfs"
     mknod -m 0622 dev/console c 5 1

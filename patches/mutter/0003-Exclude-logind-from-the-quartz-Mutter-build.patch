@@ -1,0 +1,519 @@
+From 3535bc938c8c83421dbdd0c63832b2bf0907ca11 Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Sat, 5 Dec 2026 07:17:43 +0300
+Subject: [PATCH] Exclude logind from the quartz Mutter build
+
+---
+ meson.build                            | 14 ++++++-----
+ src/backends/meta-backend.c            |  4 +++
+ src/backends/meta-backlight-sysfs.c    | 18 +++++++++++++
+ src/backends/meta-launcher.c           | 35 ++++++++++++++++++++------
+ src/backends/meta-launcher.h           |  2 ++
+ src/backends/native/meta-device-pool.c |  8 ++++++
+ src/core/meta-context-main.c           |  8 ++++++
+ src/core/window.c                      |  7 ++++++
+ src/meson.build                        | 18 ++++++++-----
+ 9 files changed, 94 insertions(+), 20 deletions(-)
+
+diff --git a/meson.build b/meson.build
+index 5f6ea25..5891979 100644
+--- a/meson.build
++++ b/meson.build
+@@ -222,14 +222,16 @@ if not have_egl
+   error('Wayland support requires EGL to be enabled')
+ endif
+ 
+-logind_dep = dependency('libsystemd', required: false)
++if not get_option('quartz-seat')
++  logind_dep = dependency('libsystemd', required: false)
+ 
+-if not logind_dep.found()
+-  logind_dep = dependency('libelogind', required: false)
+-endif
++  if not logind_dep.found()
++    logind_dep = dependency('libelogind', required: false)
++  endif
+ 
+-if not logind_dep.found()
+-  error('No logind provider dependency found: tried libsystemd and libelogind')
++  if not logind_dep.found()
++    error('No logind provider dependency found: tried libsystemd and libelogind')
++  endif
+ endif
+ 
+ libudev_dep = dependency('libudev', version: udev_req)
+diff --git a/src/backends/meta-backend.c b/src/backends/meta-backend.c
+index e6571ae..6e3602f 100644
+--- a/src/backends/meta-backend.c
++++ b/src/backends/meta-backend.c
+@@ -982,6 +982,7 @@ meta_backend_create_cursor_tracker (MetaBackend *backend)
+   return META_BACKEND_GET_CLASS (backend)->create_cursor_tracker (backend);
+ }
+ 
++#ifndef HAVE_QUARTZ_SEAT
+ static void
+ prepare_for_sleep_cb (GDBusConnection *connection,
+                       const gchar     *sender_name,
+@@ -1029,6 +1030,7 @@ system_bus_gotten_cb (GObject      *object,
+                                         backend,
+                                         NULL);
+ }
++#endif
+ 
+ static void
+ update_last_device_from_event (MetaBackend  *backend,
+@@ -1274,10 +1276,12 @@ meta_backend_initable_init (GInitable     *initable,
+ 
+   priv->cancellable = g_cancellable_new ();
+ 
++#ifndef HAVE_QUARTZ_SEAT
+   g_bus_get (G_BUS_TYPE_SYSTEM,
+              priv->cancellable,
+              system_bus_gotten_cb,
+              backend);
++#endif
+ 
+   if (!meta_backend_create_launcher (backend, &priv->launcher, error))
+       return FALSE;
+diff --git a/src/backends/meta-backlight-sysfs.c b/src/backends/meta-backlight-sysfs.c
+index 01bf2be..a6dc9c0 100644
+--- a/src/backends/meta-backlight-sysfs.c
++++ b/src/backends/meta-backlight-sysfs.c
+@@ -26,14 +26,18 @@
+ #include "backends/meta-udev.h"
+ #include "backends/meta-monitor-private.h"
+ 
++#ifndef HAVE_QUARTZ_SEAT
+ #include "meta-dbus-login1.h"
++#endif
+ 
+ struct _MetaBacklightSysfs
+ {
+   MetaBacklight parent;
+ 
+   GUdevDevice *device;
++#ifndef HAVE_QUARTZ_SEAT
+   MetaDBusLogin1Session *session_proxy;
++#endif
+   char *device_name;
+   char *device_path;
+   char *brightness_path;
+@@ -127,6 +131,7 @@ meta_backlight_sysfs_set_brightness_helper (MetaBacklightSysfs *backlight_sysfs,
+                                  g_steal_pointer (&task));
+ }
+ 
++#ifndef HAVE_QUARTZ_SEAT
+ static void
+ on_login1_brightness_set (GObject      *source_object,
+                           GAsyncResult *res,
+@@ -148,6 +153,7 @@ on_login1_brightness_set (GObject      *source_object,
+ 
+   g_task_return_int (task, brightness);
+ }
++#endif
+ 
+ static void
+ meta_backlight_sysfs_set_brightness (MetaBacklight       *backlight,
+@@ -162,6 +168,7 @@ meta_backlight_sysfs_set_brightness (MetaBacklight       *backlight,
+   task = g_task_new (backlight_sysfs, cancellable, callback, user_data);
+   g_task_set_task_data (task, GINT_TO_POINTER (brightness_target), NULL);
+ 
++#ifndef HAVE_QUARTZ_SEAT
+   if (backlight_sysfs->session_proxy)
+     {
+       meta_dbus_login1_session_call_set_brightness (backlight_sysfs->session_proxy,
+@@ -173,6 +180,7 @@ meta_backlight_sysfs_set_brightness (MetaBacklight       *backlight,
+                                                     g_steal_pointer (&task));
+     }
+   else
++#endif
+     {
+       meta_backlight_sysfs_set_brightness_helper (backlight_sysfs,
+                                                   brightness_target,
+@@ -273,6 +281,7 @@ get_backlight_info (GUdevDevice  *device,
+   return TRUE;
+ }
+ 
++#ifndef HAVE_QUARTZ_SEAT
+ static MetaDBusLogin1Session *
+ get_session_proxy (MetaBackend *backend)
+ {
+@@ -298,16 +307,21 @@ get_session_proxy (MetaBackend *backend)
+ 
+   return session_proxy;
+ }
++#endif
+ 
+ MetaBacklightSysfs *
+ meta_backlight_sysfs_new (MetaBackend           *backend,
+                           const MetaOutputInfo  *output_info,
+                           GError               **error)
+ {
++#ifndef HAVE_QUARTZ_SEAT
+   static GOnce proxy_once = G_ONCE_INIT;
++#endif
+   MetaUdev *udev = meta_backend_get_udev (backend);
+   g_autoptr (MetaBacklightSysfs) backlight = NULL;
++#ifndef HAVE_QUARTZ_SEAT
+   MetaDBusLogin1Session *session_proxy = NULL;
++#endif
+   g_autoptr (GUdevDevice) backlight_device = NULL;
+   g_autofree char *brightness_path = NULL;
+   g_autofree char *device_name = NULL;
+@@ -344,8 +358,10 @@ meta_backlight_sysfs_new (MetaBackend           *backend,
+ 
+   brightness_path = g_build_filename (device_path, "brightness", NULL);
+ 
++#ifndef HAVE_QUARTZ_SEAT
+   session_proxy =
+     g_once (&proxy_once, (GThreadFunc) get_session_proxy, backend);
++#endif
+ 
+   backlight = g_object_new (META_TYPE_BACKLIGHT_SYSFS,
+                             "backend", backend,
+@@ -354,7 +370,9 @@ meta_backlight_sysfs_new (MetaBackend           *backend,
+                             "brightness-max", max,
+                             NULL);
+   backlight->device = g_steal_pointer (&backlight_device);
++#ifndef HAVE_QUARTZ_SEAT
+   backlight->session_proxy = session_proxy;
++#endif
+   backlight->device_name = g_steal_pointer (&device_name);
+   backlight->device_path = g_steal_pointer (&device_path);
+   backlight->brightness_path = g_steal_pointer (&brightness_path);
+diff --git a/src/backends/meta-launcher.c b/src/backends/meta-launcher.c
+index 9c8f91c..7c0f2d5 100644
+--- a/src/backends/meta-launcher.c
++++ b/src/backends/meta-launcher.c
+@@ -29,7 +29,9 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
++#ifndef HAVE_QUARTZ_SEAT
+ #include <systemd/sd-login.h>
++#endif
+ #ifdef HAVE_QUARTZ_SEAT
+ #include <glib-unix.h>
+ #include <libseat.h>
+@@ -38,7 +40,9 @@
+ #include "backends/meta-backend-private.h"
+ #include "backends/meta-dbus-utils.h"
+ 
++#ifndef HAVE_QUARTZ_SEAT
+ #include "meta-dbus-login1.h"
++#endif
+ 
+ enum
+ {
+@@ -56,8 +60,12 @@ struct _MetaLauncher
+   GObject parent;
+ 
+   MetaBackend *backend;
++#ifndef HAVE_QUARTZ_SEAT
+   MetaDBusLogin1Session *session_proxy;
++#endif
++#ifndef HAVE_QUARTZ_SEAT
+   MetaDBusLogin1Seat *seat_proxy;
++#endif
+ 
+ #ifdef HAVE_QUARTZ_SEAT
+   struct libseat *quartz_seat;
+@@ -104,6 +112,7 @@ meta_launcher_dispose (GObject *object)
+       launcher->quartz_seat = NULL;
+     }
+ #endif
++#ifndef HAVE_QUARTZ_SEAT
+   if (launcher->have_control && launcher->session_proxy)
+     {
+       meta_dbus_login1_session_call_release_control_sync (launcher->session_proxy,
+@@ -113,6 +122,7 @@ meta_launcher_dispose (GObject *object)
+ 
+   g_clear_object (&launcher->seat_proxy);
+   g_clear_object (&launcher->session_proxy);
++#endif
+ 
+   G_OBJECT_CLASS (meta_launcher_parent_class)->dispose (object);
+ }
+@@ -155,6 +165,7 @@ meta_launcher_init (MetaLauncher *launcher)
+ #endif
+ }
+ 
++#ifndef HAVE_QUARTZ_SEAT
+ static MetaDBusLogin1Session *
+ get_session_proxy_from_id (const char    *session_id,
+                            GCancellable  *cancellable,
+@@ -484,6 +495,7 @@ on_active_changed (MetaDBusLogin1Session *session,
+   MetaLauncher *self = user_data;
+   sync_active (self);
+ }
++#endif
+ 
+ #ifdef HAVE_QUARTZ_SEAT
+ static void
+@@ -546,9 +558,11 @@ meta_launcher_new (MetaBackend  *backend,
+                    GError      **error)
+ {
+   g_autoptr (MetaLauncher) launcher = NULL;
++#ifndef HAVE_QUARTZ_SEAT
+   g_autoptr (MetaDBusLogin1Session) session_proxy = NULL;
+   g_autoptr (MetaDBusLogin1Seat) seat_proxy = NULL;
+   g_autoptr (GError) local_error = NULL;
++#endif
+ 
+ #ifdef HAVE_QUARTZ_SEAT
+   if (g_strcmp0 (g_getenv ("LIBSEAT_BACKEND"), "seatd") != 0)
+@@ -578,7 +592,7 @@ meta_launcher_new (MetaBackend  *backend,
+   launcher->quartz_source = g_unix_fd_add (fd, G_IO_IN | G_IO_ERR | G_IO_HUP,
+                                           dispatch_quartz_seat, launcher);
+   return g_steal_pointer (&launcher);
+-#endif
++#else
+ 
+   session_proxy = get_session_proxy (NULL, error);
+   if (!session_proxy)
+@@ -608,6 +622,7 @@ meta_launcher_new (MetaBackend  *backend,
+   sync_active (launcher);
+ 
+   return g_steal_pointer (&launcher);
++#endif
+ }
+ 
+ gboolean
+@@ -625,13 +640,15 @@ meta_launcher_activate_vt (MetaLauncher  *launcher,
+                    "Could not switch quartz VT: %m");
+       return FALSE;
+     }
+-#endif
++  return FALSE;
++#else
+   g_assert (launcher->seat_proxy);
+ 
+   return meta_dbus_login1_seat_call_switch_to_sync (launcher->seat_proxy,
+                                                     vt,
+                                                     NULL,
+                                                     error);
++#endif
+ }
+ 
+ gboolean
+@@ -645,9 +662,8 @@ meta_launcher_take_control (MetaLauncher  *launcher,
+                             GError       **error)
+ {
+ #ifdef HAVE_QUARTZ_SEAT
+-  if (launcher->quartz_seat)
+-    return launcher->session_active;
+-#endif
++  return launcher->session_active;
++#else
+   if (!meta_dbus_login1_session_call_take_control_sync (launcher->session_proxy,
+                                                         FALSE,
+                                                         NULL,
+@@ -656,26 +672,29 @@ meta_launcher_take_control (MetaLauncher  *launcher,
+ 
+   launcher->have_control = TRUE;
+   return TRUE;
++#endif
+ }
+ 
+ const char *
+ meta_launcher_get_seat_id (MetaLauncher *launcher)
+ {
+ #ifdef HAVE_QUARTZ_SEAT
+-  if (launcher->quartz_seat)
+-    return libseat_seat_name (launcher->quartz_seat);
+-#endif
++  return libseat_seat_name (launcher->quartz_seat);
++#else
+   if (!launcher->seat_proxy)
+     return NULL;
+ 
+   return meta_dbus_login1_seat_get_id (launcher->seat_proxy);
++#endif
+ }
+ 
++#ifndef HAVE_QUARTZ_SEAT
+ MetaDBusLogin1Session *
+ meta_launcher_get_session_proxy (MetaLauncher *launcher)
+ {
+   return launcher->session_proxy;
+ }
++#endif
+ 
+ MetaBackend *
+ meta_launcher_get_backend (MetaLauncher *launcher)
+diff --git a/src/backends/meta-launcher.h b/src/backends/meta-launcher.h
+index 45bd7b9..1a5349e 100644
+--- a/src/backends/meta-launcher.h
++++ b/src/backends/meta-launcher.h
+@@ -44,8 +44,10 @@ gboolean meta_launcher_take_control (MetaLauncher  *launcher,
+ 
+ const char * meta_launcher_get_seat_id (MetaLauncher *launcher);
+ 
++#ifndef HAVE_QUARTZ_SEAT
+ META_EXPORT_TEST
+ MetaDBusLogin1Session * meta_launcher_get_session_proxy (MetaLauncher *launcher);
++#endif
+ 
+ MetaBackend * meta_launcher_get_backend (MetaLauncher *launcher);
+ 
+diff --git a/src/backends/native/meta-device-pool.c b/src/backends/native/meta-device-pool.c
+index 12bd8e5..ee8c5b2 100644
+--- a/src/backends/native/meta-device-pool.c
++++ b/src/backends/native/meta-device-pool.c
+@@ -30,7 +30,9 @@
+ #include "meta/meta-backend.h"
+ #include "meta/util.h"
+ 
++#ifndef HAVE_QUARTZ_SEAT
+ #include "meta-dbus-login1.h"
++#endif
+ 
+ struct _MetaDeviceFile
+ {
+@@ -55,7 +57,9 @@ struct _MetaDevicePool
+ 
+   MetaBackend *backend;
+ 
++#ifndef HAVE_QUARTZ_SEAT
+   MetaDBusLogin1Session *session_proxy;
++#endif
+ 
+   GMutex mutex;
+ 
+@@ -391,15 +395,19 @@ MetaDevicePool *
+ meta_device_pool_new (MetaBackendNative *backend_native)
+ {
+   MetaDevicePool *pool;
++#ifndef HAVE_QUARTZ_SEAT
+   MetaLauncher *launcher;
++#endif
+ 
+   pool = g_object_new (META_TYPE_DEVICE_POOL, NULL);
+ 
+   pool->backend = META_BACKEND (backend_native);
+ 
++#ifndef HAVE_QUARTZ_SEAT
+   launcher = meta_backend_get_launcher (pool->backend);
+   if (launcher)
+     pool->session_proxy = meta_launcher_get_session_proxy (launcher);
++#endif
+ 
+   return pool;
+ }
+diff --git a/src/core/meta-context-main.c b/src/core/meta-context-main.c
+index e40394b..c42d805 100644
+--- a/src/core/meta-context-main.c
++++ b/src/core/meta-context-main.c
+@@ -25,7 +25,9 @@
+ #include <glib.h>
+ #include <gio/gio.h>
+ 
++#ifndef HAVE_QUARTZ_SEAT
+ #include <systemd/sd-login.h>
++#endif
+ 
+ #include "backends/meta-monitor-private.h"
+ #include "backends/meta-monitor-manager-private.h"
+@@ -130,15 +132,21 @@ static MetaX11DisplayPolicy
+ meta_context_main_get_x11_display_policy (MetaContext *context)
+ {
+   MetaContextMain *context_main = META_CONTEXT_MAIN (context);
++#ifndef HAVE_QUARTZ_SEAT
+   g_autofree char *unit = NULL;
++#endif
+ 
+   if (context_main->options.no_x11)
+     return META_X11_DISPLAY_POLICY_DISABLED;
+ 
++#ifdef HAVE_QUARTZ_SEAT
++  return META_X11_DISPLAY_POLICY_MANDATORY;
++#else
+   if (sd_pid_get_user_unit (0, &unit) < 0)
+     return META_X11_DISPLAY_POLICY_MANDATORY;
+   else
+     return META_X11_DISPLAY_POLICY_ON_DEMAND;
++#endif
+ }
+ 
+ static gboolean
+diff --git a/src/core/window.c b/src/core/window.c
+index c8bf540..f97afe6 100644
+--- a/src/core/window.c
++++ b/src/core/window.c
+@@ -101,7 +101,9 @@
+ #include "wayland/meta-window-xwayland.h"
+ #endif
+ 
++#ifndef HAVE_QUARTZ_SEAT
+ #include <systemd/sd-login.h>
++#endif
+ 
+ #include "meta-private-enum-types.h"
+ 
+@@ -7240,6 +7242,10 @@ meta_window_get_pid (MetaWindow *window)
+ GFile *
+ meta_window_get_unit_cgroup (MetaWindow *window)
+ {
++#ifdef HAVE_QUARTZ_SEAT
++  /* Quartz windows have no systemd application unit. */
++  return NULL;
++#else
+   g_autofree char *contents = NULL;
+   g_autofree char *complete_path = NULL;
+   g_autofree char *unit_name = NULL;
+@@ -7278,6 +7284,7 @@ meta_window_get_unit_cgroup (MetaWindow *window)
+   window->cgroup_path = g_file_new_for_path (complete_path);
+ 
+   return window->cgroup_path;
++#endif
+ }
+ 
+ gboolean
+diff --git a/src/meson.build b/src/meson.build
+index 0bf2e70..307845f 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -33,6 +33,8 @@ mutter_pkg_private_deps = [
+ 
+ if get_option('quartz-seat')
+   mutter_pkg_private_deps += [quartz_seat_dep]
++else
++  mutter_pkg_private_deps += [logind_dep]
+ endif
+ 
+ if have_gnome_desktop
+@@ -117,7 +119,6 @@ if have_xwayland
+ endif
+ 
+ mutter_pkg_private_deps += [
+-  logind_dep,
+   libinput_dep,
+   libgbm_dep,
+   xkbcommon_dep,
+@@ -892,13 +893,18 @@ dbus_interfaces = [
+     'interface': 'org.gnome.Mutter.ColorManager.xml',
+     'prefix': 'org.gnome.Mutter',
+   },
+-  {
+-    'name': 'meta-dbus-login1',
+-    'interface': 'org.freedesktop.login1.xml',
+-    'prefix': 'org.freedesktop.',
+-  },
+ ]
+ 
++if not get_option('quartz-seat')
++  dbus_interfaces += [
++    {
++      'name': 'meta-dbus-login1',
++      'interface': 'org.freedesktop.login1.xml',
++      'prefix': 'org.freedesktop.',
++    },
++  ]
++endif
++
+ if have_profiler
+   mutter_sources += [
+     'core/meta-profiler.c',
+-- 
+2.47.3
+

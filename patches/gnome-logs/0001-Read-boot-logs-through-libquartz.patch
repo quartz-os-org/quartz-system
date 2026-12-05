@@ -1,0 +1,292 @@
+From 612170c43c092a3be9378165b8f5bbefadf3b070 Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Sat, 5 Dec 2026 08:02:49 +0300
+Subject: [PATCH] Read boot logs through libquartz
+
+---
+ meson.build          |  10 ++-
+ meson_options.txt    |   2 +
+ src/gl-quartz-main.c | 146 +++++++++++++++++++++++++++++++++++++++++++
+ src/meson.build      |  74 +++++++++++-----------
+ 4 files changed, 195 insertions(+), 37 deletions(-)
+ create mode 100644 src/gl-quartz-main.c
+
+diff --git a/meson.build b/meson.build
+index 98398ce..d4aee43 100644
+--- a/meson.build
++++ b/meson.build
+@@ -61,8 +61,12 @@ gl_deps = [
+     dependency('gio-unix-2.0', version : '>=2.43.90'),
+     dependency('gtk4', version : '>=4.10.0'),
+     dependency('libadwaita-1', version : '>=1.4.alpha'),
+-    dependency('libsystemd')
+ ]
++if get_option('quartz-logs')
++    gl_deps += [dependency('libquartz')]
++else
++    gl_deps += [dependency('libsystemd')]
++endif
+ 
+ # Manpage
+ have_xsltproc = false
+@@ -107,7 +111,9 @@ subdir('data')
+ subdir('src')
+ subdir('po')
+ subdir('help')
+-subdir('tests')
++if not get_option('quartz-logs')
++  subdir('tests')
++endif
+ 
+ gnome.post_install(
+   glib_compile_schemas: true,
+diff --git a/meson_options.txt b/meson_options.txt
+index d98cbd9..0e3c82b 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -1 +1,3 @@
+ option('man', type : 'boolean', value : false, description : 'Enable building the man page')
++
++option('quartz-logs', type: 'boolean', value: false, description: 'Use quartz boot logs')
+diff --git a/src/gl-quartz-main.c b/src/gl-quartz-main.c
+new file mode 100644
+index 0000000..6dd05a3
+--- /dev/null
++++ b/src/gl-quartz-main.c
+@@ -0,0 +1,146 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#include "config.h"
++
++#include <adwaita.h>
++#include <gio/gunixinputstream.h>
++#include <glib/gi18n.h>
++#include <quartz.h>
++
++typedef struct
++{
++    GtkDropDown *boot;
++    GtkTextBuffer *buffer;
++    GtkLabel *status;
++} LogView;
++
++static void
++load_boot (LogView *view)
++{
++    const uint32_t boot = gtk_drop_down_get_selected (view->boot) == 1
++        ? QUARTZ_LOG_PREVIOUS : QUARTZ_LOG_CURRENT;
++    quartz_connection *connection = NULL;
++    quartz_result result = quartz_open (&connection);
++    int fd = -1;
++
++    if (result == QUARTZ_OK)
++        result = quartz_log_open_boot (connection, boot, &fd);
++    quartz_close (connection);
++
++    gtk_text_buffer_set_text (view->buffer, "", 0);
++    gtk_label_set_text (view->status, "");
++
++    if (result != QUARTZ_OK)
++    {
++        const char *message;
++        if (result == QUARTZ_DENIED)
++            message = _("An administrator must authorize access to boot logs.");
++        else if (result == QUARTZ_NOT_FOUND)
++            message = _("There is no saved log for this boot.");
++        else
++            message = _("Could not open the quartz boot log.");
++        gtk_label_set_text (view->status, message);
++        return;
++    }
++
++    g_autoptr (GInputStream) stream = g_unix_input_stream_new (fd, TRUE);
++    g_autoptr (GString) text = g_string_new (NULL);
++    char chunk[4096];
++
++    /* The boot store is capped at 1 MiB. Bound reads even if that changes. */
++    while (text->len < 1024 * 1024)
++    {
++        gsize remaining = 1024 * 1024 - text->len;
++        gssize count = g_input_stream_read (stream, chunk, MIN (sizeof chunk, remaining),
++                                           NULL, NULL);
++        if (count < 0)
++        {
++            gtk_label_set_text (view->status, _("Could not read the quartz boot log."));
++            return;
++        }
++        if (!count)
++            break;
++        g_string_append_len (text, chunk, count);
++    }
++
++    if (!text->len)
++        gtk_label_set_text (view->status, _("This boot log is empty."));
++    g_autofree char *valid = g_utf8_make_valid (text->str, text->len);
++    gtk_text_buffer_set_text (view->buffer, valid, -1);
++}
++
++static void
++boot_changed (GObject *object,
++              GParamSpec *property,
++              gpointer data)
++{
++    load_boot (data);
++}
++
++static void
++reload_clicked (GtkButton *button,
++                gpointer data)
++{
++    load_boot (data);
++}
++
++static void
++activate (GtkApplication *app,
++          gpointer data)
++{
++    GtkWindow *existing = gtk_application_get_active_window (app);
++    if (existing)
++    {
++        gtk_window_present (existing);
++        return;
++    }
++
++    LogView *view = g_new0 (LogView, 1);
++    GtkWidget *window = adw_application_window_new (app);
++    GtkWidget *layout = adw_toolbar_view_new ();
++    GtkWidget *header = adw_header_bar_new ();
++    const char *boots[] = {_("Current boot"), _("Previous boot"), NULL};
++    GtkWidget *boot = gtk_drop_down_new_from_strings (boots);
++    GtkWidget *reload = gtk_button_new_from_icon_name ("view-refresh-symbolic");
++    GtkWidget *body = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++    GtkWidget *scroll = gtk_scrolled_window_new ();
++    GtkWidget *text = gtk_text_view_new ();
++    GtkWidget *status = gtk_label_new (NULL);
++
++    gtk_window_set_title (GTK_WINDOW (window), _("Logs"));
++    gtk_window_set_default_size (GTK_WINDOW (window), 860, 560);
++    g_object_set_data_full (G_OBJECT (window), "quartz-log-view", view, g_free);
++    adw_application_window_set_content (ADW_APPLICATION_WINDOW (window), layout);
++    adw_toolbar_view_add_top_bar (ADW_TOOLBAR_VIEW (layout), header);
++    adw_toolbar_view_set_content (ADW_TOOLBAR_VIEW (layout), body);
++    adw_header_bar_pack_start (ADW_HEADER_BAR (header), boot);
++    adw_header_bar_pack_end (ADW_HEADER_BAR (header), reload);
++    gtk_widget_set_tooltip_text (reload, _("Reload log"));
++    gtk_text_view_set_editable (GTK_TEXT_VIEW (text), FALSE);
++    gtk_text_view_set_monospace (GTK_TEXT_VIEW (text), TRUE);
++    gtk_text_view_set_wrap_mode (GTK_TEXT_VIEW (text), GTK_WRAP_WORD_CHAR);
++    gtk_label_set_wrap (GTK_LABEL (status), TRUE);
++    gtk_widget_set_vexpand (scroll, TRUE);
++    gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scroll), text);
++    gtk_box_append (GTK_BOX (body), status);
++    gtk_box_append (GTK_BOX (body), scroll);
++
++    view->boot = GTK_DROP_DOWN (boot);
++    view->buffer = gtk_text_view_get_buffer (GTK_TEXT_VIEW (text));
++    view->status = GTK_LABEL (status);
++    g_signal_connect (boot, "notify::selected", G_CALLBACK (boot_changed), view);
++    g_signal_connect (reload, "clicked", G_CALLBACK (reload_clicked), view);
++    load_boot (view);
++    gtk_window_present (GTK_WINDOW (window));
++}
++
++int
++main (int argc,
++      char **argv)
++{
++    bindtextdomain (GETTEXT_PACKAGE, LOCALEDIR);
++    textdomain (GETTEXT_PACKAGE);
++    g_autoptr (AdwApplication) app =
++        adw_application_new ("org.gnome.Logs", G_APPLICATION_DEFAULT_FLAGS);
++    g_signal_connect (app, "activate", G_CALLBACK (activate), NULL);
++    return g_application_run (G_APPLICATION (app), argc, argv);
++}
+diff --git a/src/meson.build b/src/meson.build
+index 6ee956f..3e3d315 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -1,43 +1,47 @@
+ add_global_arguments('-DLOCALEDIR="@0@"'.format(gl_localedir), language : 'c')
+ 
+-sources = files(
+-	'gl-application.c',
+-	'gl-categorylist.c',
+-	'gl-eventtoolbar.c',
+-	'gl-eventviewdetail.c',
+-	'gl-eventviewlist.c',
+-	'gl-searchpopover.c',
+-	'gl-eventviewrow.c',
+-	'gl-journal.c',
+-	'gl-journal-model.c',
+-	'gl-main.c',
+-	'gl-util.c',
+-	'gl-window.c'
+-)
++if get_option('quartz-logs')
++  sources = files('gl-quartz-main.c')
++else
++  sources = files(
++    'gl-application.c',
++    'gl-categorylist.c',
++    'gl-eventtoolbar.c',
++    'gl-eventviewdetail.c',
++    'gl-eventviewlist.c',
++    'gl-searchpopover.c',
++    'gl-eventviewrow.c',
++    'gl-journal.c',
++    'gl-journal-model.c',
++    'gl-main.c',
++    'gl-util.c',
++    'gl-window.c'
++  )
+ 
+-enum_headers = files(
+-    'gl-categorylist.h',
+-    'gl-eventtoolbar.h',
+-    'gl-eventviewrow.h',
+-    'gl-journal-model.h',
+-    'gl-searchpopover.h',
+-    'gl-util.h'
+-)
++  enum_headers = files(
++      'gl-categorylist.h',
++      'gl-eventtoolbar.h',
++      'gl-eventviewrow.h',
++      'gl-journal-model.h',
++      'gl-searchpopover.h',
++      'gl-util.h'
++  )
+ 
+-sources += gnome.compile_resources(
+-  'gl-resources',
+-  gresource,
+-  c_name: 'gl',
+-  source_dir: data_dir,
+-  dependencies: resource_data,
+-  export: true
+-)
++  sources += gnome.compile_resources(
++    'gl-resources',
++    gresource,
++    c_name: 'gl',
++    source_dir: data_dir,
++    dependencies: resource_data,
++    export: true
++  )
+ 
+-enum = 'gl-enums'
+-sources += gnome.mkenums_simple(
+-    enum,
+-    sources : enum_headers
+-)
++  enum = 'gl-enums'
++  sources += gnome.mkenums_simple(
++      enum,
++      sources : enum_headers
++  )
++endif
+ 
+ executable(
+     gl_name,
+-- 
+2.47.3
+

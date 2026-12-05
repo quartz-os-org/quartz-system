@@ -37,8 +37,23 @@ busybox mount -t overlay overlay \
     -o "lowerdir=$live/base,upperdir=$live/upper,workdir=$live/work" \
     /newroot || fail 'cannot mount the RAM overlay'
 
+# The ISO builder adds this marker only to the audited garnet profile.
+if [ -f /etc/quartz-garnet-live ]; then
+    test -x /newroot/usr/sbin/garnet || fail 'garnet is missing'
+    test -x /newroot/usr/libexec/quartz-core || fail 'quartz-core is missing'
+    test -s /newroot/etc/quartz/services.tsv || fail 'garnet service manifest is missing'
+    busybox mount -t cgroup2 cgroup2 /sys/fs/cgroup || fail 'cannot mount cgroup v2'
+    garnet_live=yes
+else
+    garnet_live=no
+fi
+
 for directory in dev proc sys run; do
     busybox mount --move "/$directory" "/newroot/$directory" || \
         fail "cannot move /$directory into the live root"
 done
+if [ "$garnet_live" = yes ]; then
+    exec busybox switch_root /newroot /usr/sbin/garnet \
+        /usr/libexec/quartz-core /etc/quartz/services.tsv
+fi
 exec busybox switch_root /newroot /usr/lib/systemd/systemd

@@ -1,0 +1,273 @@
+From 3a5958012c25871e7d45c8f4c8bdfd468eb25a76 Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Sat, 5 Dec 2026 07:44:32 +0300
+Subject: [PATCH] Select the quartz login provider in the Shell resource bundle
+
+---
+ js/gdm/loginDialog.js                         |  6 +-
+ ...urce.xml => js-resources.gresource.xml.in} |  3 +-
+ js/meson.build                                |  9 ++-
+ js/misc/gdmRegistration.js                    | 37 +++++++++++
+ js/misc/loginManager.js                       | 36 +----------
+ js/misc/loginManagerQuartz.js                 | 63 +++++++++++++++++++
+ js/ui/endSessionDialog.js                     | 12 ++--
+ 7 files changed, 123 insertions(+), 43 deletions(-)
+ rename js/{js-resources.gresource.xml => js-resources.gresource.xml.in} (98%)
+ create mode 100644 js/misc/gdmRegistration.js
+ create mode 100644 js/misc/loginManagerQuartz.js
+
+diff --git a/js/gdm/loginDialog.js b/js/gdm/loginDialog.js
+index 4cf0249..394316c 100644
+--- a/js/gdm/loginDialog.js
++++ b/js/gdm/loginDialog.js
+@@ -1238,7 +1238,11 @@ export const LoginDialog = GObject.registerClass({
+     async _findConflictingSession(startingSessionId) {
+         const loginManager = LoginManager.getLoginManager();
+         const sessions = await loginManager.listSessions();
+-        const [, , startingSessionOwner, ,] = sessions.find(([id, , , ,]) => id === startingSessionId);
++        const startingSession = sessions.find(([id]) => id === startingSessionId);
++        if (!startingSession)
++            return null;
++
++        const [, , startingSessionOwner] = startingSession;
+         for (const session of sessions.map(([id, , user, , path]) => ({id, user, path}))) {
+             if (startingSessionId === session.id)
+                 continue;
+diff --git a/js/js-resources.gresource.xml b/js/js-resources.gresource.xml.in
+similarity index 98%
+rename from js/js-resources.gresource.xml
+rename to js/js-resources.gresource.xml.in
+index 9b9253b..1f73d4f 100644
+--- a/js/js-resources.gresource.xml
++++ b/js/js-resources.gresource.xml.in
+@@ -44,7 +44,8 @@
+     <file>misc/introspect.js</file>
+     <file>misc/jsParse.js</file>
+     <file>misc/keyboardManager.js</file>
+-    <file>misc/loginManager.js</file>
++    <file>misc/gdmRegistration.js</file>
++    <file alias="misc/loginManager.js">@login_manager@</file>
+     <file>misc/modemManager.js</file>
+     <file>misc/objectManager.js</file>
+     <file>misc/params.js</file>
+diff --git a/js/meson.build b/js/meson.build
+index e594e23..2a3742f 100644
+--- a/js/meson.build
++++ b/js/meson.build
+@@ -1,8 +1,15 @@
+ subdir('misc')
+ subdir('dbusServices')
+ 
++login_manager = get_option('quartz-init') ? 'misc/loginManagerQuartz.js' : 'misc/loginManager.js'
++resource_manifest = configure_file(
++  input: 'js-resources.gresource.xml.in',
++  output: 'js-resources.gresource.xml',
++  configuration: {'login_manager': login_manager},
++)
++
+ js_resources = gnome.compile_resources(
+-  'js-resources', 'js-resources.gresource.xml',
++  'js-resources', resource_manifest,
+   source_dir: ['.', meson.current_build_dir()],
+   c_name: 'shell_js_resources',
+   dependencies: [config_js]
+diff --git a/js/misc/gdmRegistration.js b/js/misc/gdmRegistration.js
+new file mode 100644
+index 0000000..192126b
+--- /dev/null
++++ b/js/misc/gdmRegistration.js
+@@ -0,0 +1,37 @@
++import Gio from 'gi://Gio';
++
++export async function registerSessionWithGDM() {
++    log('Registering session with GDM');
++    try {
++        await Gio.DBus.system.call(
++            'org.gnome.DisplayManager',
++            '/org/gnome/DisplayManager/Manager',
++            'org.gnome.DisplayManager.Manager',
++            'RegisterSession',
++            null, null,
++            Gio.DBusCallFlags.NONE, -1, null);
++    } catch (e) {
++        if (!e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD))
++            log(`Error registering session with GDM: ${e.message}`);
++        else
++            log('Not calling RegisterSession(): method not exported, GDM too old?');
++    }
++}
++
++export async function registerDisplayWithGDM() {
++    log('Registering display with GDM');
++    try {
++        await Gio.DBus.system.call(
++            'org.gnome.DisplayManager',
++            '/org/gnome/DisplayManager/Manager',
++            'org.gnome.DisplayManager.Manager',
++            'RegisterDisplay',
++            null, null,
++            Gio.DBusCallFlags.NONE, -1, null);
++    } catch (e) {
++        if (!e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD))
++            log(`Error registering display with GDM: ${e.message}`);
++        else
++            log('Not calling RegisterDisplay(): method not exported, GDM too old?');
++    }
++}
+diff --git a/js/misc/loginManager.js b/js/misc/loginManager.js
+index da989b5..482ffe6 100644
+--- a/js/misc/loginManager.js
++++ b/js/misc/loginManager.js
+@@ -53,41 +53,7 @@ export function canLock() {
+     }
+ }
+ 
+-export async function registerSessionWithGDM() {
+-    log('Registering session with GDM');
+-    try {
+-        await Gio.DBus.system.call(
+-            'org.gnome.DisplayManager',
+-            '/org/gnome/DisplayManager/Manager',
+-            'org.gnome.DisplayManager.Manager',
+-            'RegisterSession',
+-            null, null,
+-            Gio.DBusCallFlags.NONE, -1, null);
+-    } catch (e) {
+-        if (!e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD))
+-            log(`Error registering session with GDM: ${e.message}`);
+-        else
+-            log('Not calling RegisterSession(): method not exported, GDM too old?');
+-    }
+-}
+-
+-export async function registerDisplayWithGDM() {
+-    log('Registering display with GDM');
+-    try {
+-        await Gio.DBus.system.call(
+-            'org.gnome.DisplayManager',
+-            '/org/gnome/DisplayManager/Manager',
+-            'org.gnome.DisplayManager.Manager',
+-            'RegisterDisplay',
+-            null, null,
+-            Gio.DBusCallFlags.NONE, -1, null);
+-    } catch (e) {
+-        if (!e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD))
+-            log(`Error registering display with GDM: ${e.message}`);
+-        else
+-            log('Not calling RegisterDisplay(): method not exported, GDM too old?');
+-    }
+-}
++export {registerSessionWithGDM, registerDisplayWithGDM} from './gdmRegistration.js';
+ 
+ let _loginManager = null;
+ 
+diff --git a/js/misc/loginManagerQuartz.js b/js/misc/loginManagerQuartz.js
+new file mode 100644
+index 0000000..95f4c37
+--- /dev/null
++++ b/js/misc/loginManagerQuartz.js
+@@ -0,0 +1,63 @@
++import * as Signals from './signals.js';
++
++export {registerSessionWithGDM, registerDisplayWithGDM} from './gdmRegistration.js';
++
++let manager;
++
++export function canLock() {
++    // The quartz lock and reauthentication provider is still required.
++    return false;
++}
++
++export function getLoginManager() {
++    manager ??= new QuartzLoginManager();
++    return manager;
++}
++
++class QuartzLoginManager extends Signals.EventEmitter  {
++    constructor() {
++        super();
++
++        this._preparingForSleep = false;
++    }
++
++    getCurrentUserProxy() {
++        // we could return a DummyUser object that fakes whatever callers
++        // expect, but just never settling the promise should be safer
++        return new Promise(() => {});
++    }
++
++    getCurrentSessionProxy() {
++        // we could return a DummySession object that fakes whatever callers
++        // expect (at the time of writing: connect() and connectSignal()
++        // methods), but just never settling the promise should be safer
++        return new Promise(() => {});
++    }
++
++    canRebootToBootLoaderMenu() {
++        return new Promise(resolve => resolve({
++            canRebootToBootLoaderMenu: false,
++            needsAuth: false,
++        }));
++    }
++
++    setRebootToBootLoaderMenu() {
++    }
++
++    listSessions() {
++        return new Promise(resolve => resolve([]));
++    }
++
++    getSession(_objectPath) {
++        return null;
++    }
++
++    get preparingForSleep() {
++        return this._preparingForSleep;
++    }
++
++    /* eslint-disable-next-line require-await */
++    async inhibit() {
++        return null;
++    }
++}
+diff --git a/js/ui/endSessionDialog.js b/js/ui/endSessionDialog.js
+index fa207b1..2392318 100644
+--- a/js/ui/endSessionDialog.js
++++ b/js/ui/endSessionDialog.js
+@@ -140,9 +140,6 @@ const DialogContent = {
+ 
+ const MAX_USERS_IN_SESSION_DIALOG = 5;
+ 
+-const LogindSessionIface = loadInterfaceXML('org.freedesktop.login1.Session');
+-const LogindSession = Gio.DBusProxy.makeProxyWrapper(LogindSessionIface);
+-
+ const OFFLINE_UPDATE_ACTION_REBOOT = 'reboot';
+ const OFFLINE_UPDATE_ACTION_SHUTDOWN = 'shutdown';
+ const SoftwareOfflineUpdatesIface = loadInterfaceXML('org.gnome.Software.OfflineUpdates');
+@@ -599,6 +596,10 @@ class EndSessionDialog extends ModalDialog.ModalDialog {
+     }
+ 
+     async _loadSessions() {
++        const sessions = await this._loginManager.listSessions();
++        if (sessions.length === 0)
++            return;
++
+         let sessionId = GLib.getenv('XDG_SESSION_ID');
+         if (!sessionId) {
+             const currentSessionProxy = await this._loginManager.getCurrentSessionProxy();
+@@ -606,9 +607,10 @@ class EndSessionDialog extends ModalDialog.ModalDialog {
+             log(`endSessionDialog: No XDG_SESSION_ID, fetched from logind: ${sessionId}`);
+         }
+ 
+-        const sessions = await this._loginManager.listSessions();
+         for (const [id_, uid_, userName, seat_, sessionPath] of sessions) {
+-            const proxy = new LogindSession(Gio.DBus.system, 'org.freedesktop.login1', sessionPath);
++            const proxy = this._loginManager.getSession(sessionPath);
++            if (!proxy)
++                continue;
+ 
+             if (proxy.Class !== 'user')
+                 continue;
+-- 
+2.47.3
+

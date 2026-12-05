@@ -17,3 +17,9 @@ rendering, acknowledge seat loss, and reopen its devices on resume.
 
 GDM greeter and seat discovery, the PAM session stack, and GNOME Shell's
 own logind calls are outside the compositor's device provider.
+
+The quartz build excludes libsystemd and generated login1 bindings. It
+uses the existing privileged backlight helper and does not subscribe to
+logind sleep events or report systemd application cgroups. Link and run
+it with the seatd recipe in this patch stack. A stock libseat build can
+bring a systemd dependency back through its optional logind backend.

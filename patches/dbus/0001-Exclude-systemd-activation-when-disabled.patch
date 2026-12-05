@@ -1,0 +1,114 @@
+From 1f0c849bb68cc4b65169c73ff12fe832b9795e88 Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Sat, 5 Dec 2026 07:21:05 +0300
+Subject: [PATCH] Exclude systemd activation when systemd support is disabled
+
+---
+ bus/activation.c | 5 +++++
+ bus/driver.c     | 4 ++++
+ bus/main.c       | 4 ++++
+ 3 files changed, 13 insertions(+)
+
+diff --git a/bus/activation.c b/bus/activation.c
+index 25c670f..9d2c9f3 100644
+--- a/bus/activation.c
++++ b/bus/activation.c
+@@ -1852,6 +1852,7 @@ bus_activation_activate_service (BusActivation  *activation,
+       return FALSE;
+     }
+ 
++#ifdef HAVE_SYSTEMD
+   if (bus_context_get_systemd_activation (activation->context) &&
+       strcmp (service_name, "org.freedesktop.systemd1") == 0)
+     {
+@@ -1860,6 +1861,8 @@ bus_activation_activate_service (BusActivation  *activation,
+       entry = NULL;
+     }
+   else
++#endif
++
+     {
+       entry = activation_find_entry (activation, service_name, error);
+       if (!entry)
+@@ -2078,6 +2081,7 @@ bus_activation_activate_service (BusActivation  *activation,
+   if (was_pending_activation)
+     return TRUE;
+ 
++#ifdef HAVE_SYSTEMD
+   if (bus_context_get_systemd_activation (activation->context))
+     {
+       if (strcmp (service_name, "org.freedesktop.systemd1") == 0)
+@@ -2206,6 +2210,7 @@ bus_activation_activate_service (BusActivation  *activation,
+       /* OK, we have no configured systemd service, hence let's
+          proceed with traditional activation. */
+     }
++#endif
+ 
+ #ifdef ENABLE_TRADITIONAL_ACTIVATION
+   /* If entry was NULL, it would be because we were doing systemd activation
+diff --git a/bus/driver.c b/bus/driver.c
+index f3f29ad..47b754f 100644
+--- a/bus/driver.c
++++ b/bus/driver.c
+@@ -1182,6 +1182,7 @@ bus_driver_handle_update_activation_environment (DBusConnection *connection,
+ 
+   _dbus_assert (_dbus_list_get_length (&keys) == _dbus_list_get_length (&values));
+ 
++#ifdef HAVE_SYSTEMD
+   if (bus_context_get_systemd_activation (bus_connection_get_context (connection)))
+     {
+       /* Prepare a call to forward environment updates to systemd */
+@@ -1208,6 +1209,7 @@ bus_driver_handle_update_activation_environment (DBusConnection *connection,
+           goto out;
+         }
+     }
++#endif
+ 
+   key_link = keys;
+   value_link = values;
+@@ -2951,6 +2953,7 @@ bus_driver_handle_message (DBusConnection *connection,
+ 
+   _DBUS_ASSERT_ERROR_IS_CLEAR (error);
+ 
++#ifdef HAVE_SYSTEMD
+   if (dbus_message_is_signal (message, "org.freedesktop.systemd1.Activator", "ActivationFailure"))
+     {
+       BusContext *context;
+@@ -2993,6 +2996,7 @@ bus_driver_handle_message (DBusConnection *connection,
+ 
+       return dbus_activation_systemd_failure(bus_context_get_activation(context), message);
+     }
++#endif
+ 
+   if (dbus_message_get_type (message) != DBUS_MESSAGE_TYPE_METHOD_CALL)
+     {
+diff --git a/bus/main.c b/bus/main.c
+index cf1abc6..849f40b 100644
+--- a/bus/main.c
++++ b/bus/main.c
+@@ -174,7 +174,9 @@ usage (void)
+ #endif
+ #ifdef DBUS_UNIX
+       " [--fork]"
++#ifdef HAVE_SYSTEMD
+       " [--systemd-activation]"
++#endif
+ #endif
+       "\n");
+   exit (1);
+@@ -501,10 +503,12 @@ main (int argc, char **argv)
+           flags &= ~BUS_CONTEXT_FLAG_FORK_NEVER;
+           flags |= BUS_CONTEXT_FLAG_FORK_ALWAYS;
+         }
++#ifdef HAVE_SYSTEMD
+       else if (strcmp (arg, "--systemd-activation") == 0)
+         {
+           flags |= BUS_CONTEXT_FLAG_SYSTEMD_ACTIVATION;
+         }
++#endif
+ #endif
+       else if (strcmp (arg, "--nopidfile") == 0)
+         {
+-- 
+2.47.3
+

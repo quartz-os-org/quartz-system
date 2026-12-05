@@ -1,0 +1,4 @@
+0001-Route-Shell-readiness-through-quartz-supervision.patch
+0002-Advance-GNOME-Session-when-the-supervised-Shell-is-ready.patch
+0003-Select-the-quartz-login-provider-in-Shell.patch
+0004-Omit-login1-interfaces-from-quartz-Shell-resources.patch

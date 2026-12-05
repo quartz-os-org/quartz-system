@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+
+# Translate the supervisor's process scope into quartz desktop-session state.
+case ${GARNET_SCOPE_ID:-} in
+    ''|0|*[!0-9]*) exit 2 ;;
+esac
+[ "$#" -gt 0 ] || exit 2
+uid=$(id -u)
+entry=$(getent passwd "$uid")
+IFS=: read -r USER _ account_uid _ _ HOME _ <<EOF
+$entry
+EOF
+[ "$account_uid" = "$uid" ] && [ -n "$USER" ] || exit 2
+case $HOME in
+    /*) ;;
+    *) exit 2 ;;
+esac
+LOGNAME=$USER
+XDG_RUNTIME_DIR=/run/user/$uid
+DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+QUARTZ_SESSION_ID=$GARNET_SCOPE_ID
+export HOME USER LOGNAME XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS QUARTZ_SESSION_ID
+exec "$@"

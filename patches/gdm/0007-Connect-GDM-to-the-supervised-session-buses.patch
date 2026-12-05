@@ -1,0 +1,67 @@
+From 01b2c91132ffbc6788c9bf41ea73391671330592 Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Sat, 5 Dec 2026 07:29:53 +0300
+Subject: [PATCH] Connect GDM to the supervised greeter and desktop session
+ buses
+
+---
+ daemon/gdm-session-worker.c | 43 ++++++++++++++++++++++++-------------
+ 1 file changed, 28 insertions(+), 15 deletions(-)
+
+diff --git a/daemon/gdm-session-worker.c b/daemon/gdm-session-worker.c
+index 090be1a..6d530f2 100644
+--- a/daemon/gdm-session-worker.c
++++ b/daemon/gdm-session-worker.c
+@@ -2427,21 +2427,34 @@ gdm_session_worker_open_session (GdmSessionWorker  *worker,
+                         goto out;
+                 }
+ #ifdef HAVE_QUARTZ_SESSION_LAUNCHER
+-                if (!worker->is_program_session) {
+-                        connection = NULL;
+-                        result = quartz_open (&connection);
+-                        if (result == QUARTZ_OK)
+-                                result = quartz_session_service_start (connection, worker->uid,
+-                                                                       worker->quartz_session, "gnome-session");
+-                        quartz_close (connection);
+-                        if (result != QUARTZ_OK) {
+-                                g_set_error_literal (error,
+-                                                     GDM_SESSION_WORKER_ERROR,
+-                                                     GDM_SESSION_WORKER_ERROR_OPENING_SESSION,
+-                                                     "Unable to start the declared quartz GNOME session");
+-                                error_code = PAM_SESSION_ERR;
+-                                goto out;
+-                        }
++                g_autofree char *bus = g_strdup_printf (
++                        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%u/bus", worker->uid);
++                error_code = pam_putenv (worker->pam_handle, bus);
++                if (error_code != PAM_SUCCESS) {
++                        g_set_error_literal (error,
++                                             GDM_SESSION_WORKER_ERROR,
++                                             GDM_SESSION_WORKER_ERROR_OPENING_SESSION,
++                                             pam_strerror (worker->pam_handle, error_code));
++                        goto out;
++                }
++
++                /* The greeter and the user login share the session bus
++                 * launcher but use different GNOME session definitions. */
++                const char *service = worker->is_program_session
++                        ? "gnome-greeter-session" : "gnome-session";
++                connection = NULL;
++                result = quartz_open (&connection);
++                if (result == QUARTZ_OK)
++                        result = quartz_session_service_start (connection, worker->uid,
++                                                               worker->quartz_session, service);
++                quartz_close (connection);
++                if (result != QUARTZ_OK) {
++                        g_set_error_literal (error,
++                                             GDM_SESSION_WORKER_ERROR,
++                                             GDM_SESSION_WORKER_ERROR_OPENING_SESSION,
++                                             "Unable to start the declared quartz GNOME session");
++                        error_code = PAM_SESSION_ERR;
++                        goto out;
+                 }
+ #endif
+         }
+-- 
+2.47.3
+

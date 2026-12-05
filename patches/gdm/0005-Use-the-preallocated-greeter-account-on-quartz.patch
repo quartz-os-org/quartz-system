@@ -1,0 +1,55 @@
+From dd6c4876a48fe12f70dc31f9a58da2f933cea87a Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Fri, 4 Dec 2026 23:30:58 +0300
+Subject: [PATCH] Use the preallocated greeter account on quartz
+
+---
+ data/pam-quartz/gdm-launch-environment.pam | 6 +++---
+ data/pam-quartz/gdm-password.pam           | 2 +-
+ meson.build                                | 2 +-
+ 3 files changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/data/pam-quartz/gdm-launch-environment.pam b/data/pam-quartz/gdm-launch-environment.pam
+index 1eaf86d..061cd49 100644
+--- a/data/pam-quartz/gdm-launch-environment.pam
++++ b/data/pam-quartz/gdm-launch-environment.pam
+@@ -1,9 +1,9 @@
+ #%PAM-1.0
+ # The greeter service can open a session only for the dedicated gdm account.
+-auth     requisite  pam_succeed_if.so quiet user = gdm
++auth     requisite  pam_succeed_if.so quiet user = gdm-greeter
+ auth     required   pam_env.so
+-account  required   pam_succeed_if.so quiet user = gdm
++account  required   pam_succeed_if.so quiet user = gdm-greeter
+ password required   pam_deny.so
+-session  requisite  pam_succeed_if.so quiet user = gdm
++session  requisite  pam_succeed_if.so quiet user = gdm-greeter
+ session  required   pam_loginuid.so
+ session  optional   pam_keyinit.so force revoke
+diff --git a/data/pam-quartz/gdm-password.pam b/data/pam-quartz/gdm-password.pam
+index 656a5d6..40b5e83 100644
+--- a/data/pam-quartz/gdm-password.pam
++++ b/data/pam-quartz/gdm-password.pam
+@@ -1,5 +1,5 @@
+ #%PAM-1.0
+-auth     requisite  pam_succeed_if.so quiet uid > 0 user != gdm
++auth     requisite  pam_succeed_if.so quiet uid > 0 user != gdm user != gdm-greeter
+ auth     required   pam_env.so
+ auth     required   pam_unix.so
+ account  required   pam_nologin.so
+diff --git a/meson.build b/meson.build
+index 436cf66..e8880f8 100644
+--- a/meson.build
++++ b/meson.build
+@@ -75,7 +75,7 @@ if logind_provider == 'systemd'
+   libsystemd_dep = dependency('libsystemd')
+   logind_dep = libsystemd_dep
+ 
+-  have_userdb = libsystemd_dep.version().version_compare('>= 257')
++  have_userdb = not get_option('quartz-session-launcher') and libsystemd_dep.version().version_compare('>= 257')
+ 
+   # Our range is documented at https://systemd.io/UIDS-GIDS/
+   greeter_uid_min = systemd_dep.get_variable('greeter_uid_min', default_value: '60578')
+-- 
+2.47.3
+

@@ -1,0 +1,129 @@
+From 8b059f947c422f34da19d1760d1869b882b039e2 Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Fri, 4 Dec 2026 23:27:13 +0300
+Subject: [PATCH] Provide quartz PAM profiles and identify sessions without
+ pam_systemd
+
+---
+ daemon/gdm-session-worker.c                | 34 +++++++++++++---------
+ data/meson.build                           |  4 +++
+ data/pam-quartz/gdm-launch-environment.pam |  9 ++++++
+ data/pam-quartz/gdm-password.pam           | 10 +++++++
+ meson_options.txt                          |  2 +-
+ 5 files changed, 45 insertions(+), 14 deletions(-)
+ create mode 100644 data/pam-quartz/gdm-launch-environment.pam
+ create mode 100644 data/pam-quartz/gdm-password.pam
+
+diff --git a/daemon/gdm-session-worker.c b/daemon/gdm-session-worker.c
+index c88f173..090be1a 100644
+--- a/daemon/gdm-session-worker.c
++++ b/daemon/gdm-session-worker.c
+@@ -2427,25 +2427,33 @@ gdm_session_worker_open_session (GdmSessionWorker  *worker,
+                         goto out;
+                 }
+ #ifdef HAVE_QUARTZ_SESSION_LAUNCHER
+-                connection = NULL;
+-                result = quartz_open (&connection);
+-                if (result == QUARTZ_OK)
+-                        result = quartz_session_service_start (connection, worker->uid,
+-                                                               worker->quartz_session, "gnome-session");
+-                quartz_close (connection);
+-                if (result != QUARTZ_OK) {
+-                        g_set_error_literal (error,
+-                                             GDM_SESSION_WORKER_ERROR,
+-                                             GDM_SESSION_WORKER_ERROR_OPENING_SESSION,
+-                                             "Unable to start the declared quartz GNOME session");
+-                        error_code = PAM_SESSION_ERR;
+-                        goto out;
++                if (!worker->is_program_session) {
++                        connection = NULL;
++                        result = quartz_open (&connection);
++                        if (result == QUARTZ_OK)
++                                result = quartz_session_service_start (connection, worker->uid,
++                                                                       worker->quartz_session, "gnome-session");
++                        quartz_close (connection);
++                        if (result != QUARTZ_OK) {
++                                g_set_error_literal (error,
++                                                     GDM_SESSION_WORKER_ERROR,
++                                                     GDM_SESSION_WORKER_ERROR_OPENING_SESSION,
++                                                     "Unable to start the declared quartz GNOME session");
++                                error_code = PAM_SESSION_ERR;
++                                goto out;
++                        }
+                 }
+ #endif
+         }
+ #endif
+ 
++#ifdef HAVE_QUARTZ_SESSION_LAUNCHER
++        /* The PAM stack does not supply a logind ID. Use the ID allocated
++         * by quartz, which is also available to the launched session. */
++        session_id = g_strdup_printf ("%u", worker->quartz_session);
++#else
+         session_id = gdm_session_worker_get_environment_variable (worker, "XDG_SESSION_ID");
++#endif
+ 
+         if (session_id != NULL) {
+                 g_free (worker->session_id);
+diff --git a/data/meson.build b/data/meson.build
+index 9c2496f..5557fc7 100644
+--- a/data/meson.build
++++ b/data/meson.build
+@@ -56,6 +56,10 @@ endforeach
+ 
+ # PAM
+ pam_data_files_map = {
++  'quartz': [
++    'gdm-launch-environment',
++    'gdm-password',
++  ],
+   'redhat': [
+     'gdm-autologin',
+     'gdm-launch-environment',
+diff --git a/data/pam-quartz/gdm-launch-environment.pam b/data/pam-quartz/gdm-launch-environment.pam
+new file mode 100644
+index 0000000..1eaf86d
+--- /dev/null
++++ b/data/pam-quartz/gdm-launch-environment.pam
+@@ -0,0 +1,9 @@
++#%PAM-1.0
++# The greeter service can open a session only for the dedicated gdm account.
++auth     requisite  pam_succeed_if.so quiet user = gdm
++auth     required   pam_env.so
++account  required   pam_succeed_if.so quiet user = gdm
++password required   pam_deny.so
++session  requisite  pam_succeed_if.so quiet user = gdm
++session  required   pam_loginuid.so
++session  optional   pam_keyinit.so force revoke
+diff --git a/data/pam-quartz/gdm-password.pam b/data/pam-quartz/gdm-password.pam
+new file mode 100644
+index 0000000..656a5d6
+--- /dev/null
++++ b/data/pam-quartz/gdm-password.pam
+@@ -0,0 +1,10 @@
++#%PAM-1.0
++auth     requisite  pam_succeed_if.so quiet uid > 0 user != gdm
++auth     required   pam_env.so
++auth     required   pam_unix.so
++account  required   pam_nologin.so
++account  required   pam_unix.so
++password required   pam_deny.so
++session  required   pam_loginuid.so
++session  optional   pam_keyinit.so force revoke
++session  required   pam_unix.so
+diff --git a/meson_options.txt b/meson_options.txt
+index 96e02fd..59e3329 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -1,7 +1,7 @@
+ option('at-spi-registryd-dir', type: 'string', value: '', description: 'Specify the directory of at-spi-registryd.')
+ option('custom-conf', type: 'string', value: '', description: 'Filename to give to custom configuration file.')
+ option('dbus-sys', type: 'string', value: '', description: 'Where D-Bus systemd directory is.')
+-option('default-pam-config', type: 'combo', choices: [ 'autodetect', 'redhat', 'openembedded', 'exherbo', 'lfs', 'arch', 'none'], value: 'autodetect', description: '')
++option('default-pam-config', type: 'combo', choices: [ 'autodetect', 'redhat', 'openembedded', 'exherbo', 'lfs', 'arch', 'quartz', 'none'], value: 'autodetect', description: '')
+ option('default-path', type: 'string', value: '/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin', description: 'Path GDM will use as the user\'s default PATH.')
+ option('defaults-conf', type: 'string', value: '', description: 'Filename to give to defaults file.')
+ option('distro', type: 'string', value: 'none', description: 'Distribution name, used to detect PAM files and hook scripts.')
+-- 
+2.47.3
+

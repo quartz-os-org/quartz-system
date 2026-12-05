@@ -4,6 +4,7 @@ set -eu
 
 package=$1
 root=$2
+patched_binary=${3:-}
 case "$package" in
     gnome-calculator) id=org.gnome.calculator; name=Calculator; program=gnome-calculator ;;
     gnome-disk-utility) id=org.gnome.diskutility; name=Disks; program=gnome-disks ;;
@@ -26,16 +27,22 @@ rpm -ql "$package" | while IFS= read -r path; do
             ;;
     esac
 done
+binary=/usr/bin/$program
+if [ -n "$patched_binary" ]; then
+    test -x "$patched_binary"
+    install -m0755 "$patched_binary" "$root/usr/bin/$program"
+    binary=$patched_binary
+fi
 test -x "$root/usr/bin/$program"
 
 # These libraries belong to the current Fedora preview base. Production
 # recipes must replace service dependencies with quartz API integrations.
-ldd "/usr/bin/$program" > "$root/dependencies.txt"
+ldd "$binary" > "$root/dependencies.txt"
 while read -r soname arrow path rest; do
     case "$soname" in
         linux-vdso.so.*|*/ld-linux*.so.*|libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|\
         librt.so.*|libresolv.so.*|libutil.so.*|libanl.so.*|libsystemd.so.*|libudev.so.*|\
-        libmount.so.*|libblkid.so.*|libselinux.so.*) continue ;;
+        libmount.so.*|libblkid.so.*|libselinux.so.*|libquartz.so.*) continue ;;
     esac
     if [ "$arrow" != '=>' ] || [ ! -f "$path" ]; then
         echo "Unresolved preview application library: $soname $arrow $path $rest" >&2

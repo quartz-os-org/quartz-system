@@ -1,2 +1,7 @@
 0001-Register-authenticated-GDM-sessions-with-quartz-core.patch
 0002-Start-the-declared-GNOME-session-through-quartz-core.patch
+0003-Start-the-declared-quartz-seat-without-logind-discovery.patch
+0004-Provide-quartz-PAM-profiles-and-session-identities.patch
+0005-Use-the-preallocated-greeter-account-on-quartz.patch
+0006-Authenticate-quartz-greeter-callers-with-a-pidfd.patch
+0007-Connect-GDM-to-the-supervised-session-buses.patch

@@ -1,0 +1,380 @@
+From b85d05f15e34d272726192bae95774b1e7d2837b Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Sat, 5 Dec 2026 07:26:47 +0300
+Subject: [PATCH] Build quartz GNOME Session without systemd or its units
+
+---
+ data/meson.build            | 102 ++++++++++++++++++------------------
+ gnome-session/gsm-manager.c |  10 ++--
+ gnome-session/gsm-system.c  |   2 +
+ gnome-session/gsm-util.c    |  16 ++++++
+ gnome-session/meson.build   |   5 +-
+ meson.build                 |  25 ++++-----
+ tools/meson.build           |   5 +-
+ 7 files changed, 97 insertions(+), 68 deletions(-)
+
+diff --git a/data/meson.build b/data/meson.build
+index 3e5401a..f4de38a 100644
+--- a/data/meson.build
++++ b/data/meson.build
+@@ -15,64 +15,66 @@ i18n.merge_file(
+   install_dir: session_datadir / 'wayland-sessions',
+ )
+ 
+-# Next, let's install the necessary systemd scaffolding
++if not get_option('quartz-readiness')
++  # Next, let's install the necessary systemd scaffolding
+ 
+-install_data(
+-    'gnome.session.conf',
+-    install_dir: systemd_userunitdir / 'gnome-session@gnome.target.d',
+-)
++  install_data(
++      'gnome.session.conf',
++      install_dir: systemd_userunitdir / 'gnome-session@gnome.target.d',
++  )
+ 
+-systemd_service = [
+-  'gnome-session-manager@.service',
+-  'gnome-session-signal-init.service',
+-  'gnome-session-restart-dbus.service',
+-  'gnome-session-monitor.service',
+-]
++  systemd_service = [
++    'gnome-session-manager@.service',
++    'gnome-session-signal-init.service',
++    'gnome-session-restart-dbus.service',
++    'gnome-session-monitor.service',
++  ]
+ 
+-foreach service: systemd_service
+-  configure_file(
+-    input: service + '.in',
+-    output: service,
+-    install: true,
+-    install_dir: systemd_userunitdir,
+-    configuration: {
+-      'libexecdir': session_libexecdir,
+-    },
+-  )
+-endforeach
++  foreach service: systemd_service
++    configure_file(
++      input: service + '.in',
++      output: service,
++      install: true,
++      install_dir: systemd_userunitdir,
++      configuration: {
++        'libexecdir': session_libexecdir,
++      },
++    )
++  endforeach
+ 
+-systemd_target = [
+-  'gnome-session@.target',
+-  'gnome-session.target',
+-  'gnome-session-basic-services.target',
+-  'gnome-session-services.target',
+-  'gnome-session-pre.target',
+-  'gnome-session-manager.target',
+-  'gnome-session-initialized.target',
+-  'gnome-session-shutdown.target',
+-  'gnome-session-x11-services.target',
+-  'gnome-session-x11-services-ready.target',
+-]
++  systemd_target = [
++    'gnome-session@.target',
++    'gnome-session.target',
++    'gnome-session-basic-services.target',
++    'gnome-session-services.target',
++    'gnome-session-pre.target',
++    'gnome-session-manager.target',
++    'gnome-session-initialized.target',
++    'gnome-session-shutdown.target',
++    'gnome-session-x11-services.target',
++    'gnome-session-x11-services-ready.target',
++  ]
+ 
+-install_data(
+-  systemd_target,
+-  install_dir: systemd_userunitdir
+-)
++  install_data(
++    systemd_target,
++    install_dir: systemd_userunitdir
++  )
+ 
+-# Install resource limits that are applied to GNOME-launched apps
++  # Install resource limits that are applied to GNOME-launched apps
+ 
+-install_data(
+-  'app-override.scope.conf',
+-  rename: 'override.conf',
+-  install_dir : join_paths(systemd_userunitdir, 'app-gnome-.scope.d')
+-)
++  install_data(
++    'app-override.scope.conf',
++    rename: 'override.conf',
++    install_dir : join_paths(systemd_userunitdir, 'app-gnome-.scope.d')
++  )
+ 
+-# FIXME: https://github.com/systemd/systemd/issues/37104
+-install_data(
+-  'app-override.scope.conf',
+-  rename: 'override.conf',
+-  install_dir : join_paths(systemd_userunitdir, 'app-flatpak-.scope.d')
+-)
++  # FIXME: https://github.com/systemd/systemd/issues/37104
++  install_data(
++    'app-override.scope.conf',
++    rename: 'override.conf',
++    install_dir : join_paths(systemd_userunitdir, 'app-flatpak-.scope.d')
++  )
++endif
+ 
+ # Install some other misc. configuration files
+ 
+diff --git a/gnome-session/gsm-manager.c b/gnome-session/gsm-manager.c
+index 99b846e..b4f43c5 100644
+--- a/gnome-session/gsm-manager.c
++++ b/gnome-session/gsm-manager.c
+@@ -43,9 +43,11 @@
+ #ifdef HAVE_QUARTZ_READINESS
+ #include <quartz.h>
+ #else
++#ifndef HAVE_QUARTZ_READINESS
+ #include <systemd/sd-journal.h>
+ #include <systemd/sd-daemon.h>
+ #endif
++#endif
+ 
+ #include "gsm-app.h"
+ #include "gsm-client.h"
+@@ -84,7 +86,7 @@ struct _GsmManager
+ {
+         GObject                 parent;
+ 
+-        gboolean                systemd_initialized;
++        gboolean                startup_initialized;
+         GsmStore               *clients;
+         GsmStore               *inhibitors;
+         GsmInhibitorFlag        inhibited_actions;
+@@ -1544,18 +1546,18 @@ gsm_manager_initialized (GsmExportedManager    *skeleton,
+                          GsmManager            *manager)
+ {
+         /* Signaled by helper when gnome-session-initialized.target is reached. */
+-        if (manager->systemd_initialized) {
++        if (manager->startup_initialized) {
+                 g_dbus_method_invocation_return_error (invocation,
+                                                        GSM_MANAGER_ERROR,
+                                                        GSM_MANAGER_ERROR_NOT_IN_INITIALIZATION,
+-                                                       "Systemd initialization was already signaled");
++                                                       "Session initialization was already signaled");
+         } else if (manager->phase > GSM_MANAGER_PHASE_INITIALIZATION) {
+                 g_dbus_method_invocation_return_error (invocation,
+                                                        GSM_MANAGER_ERROR,
+                                                        GSM_MANAGER_ERROR_NOT_IN_INITIALIZATION,
+                                                        "Initialized interface is only available during startup");
+         } else {
+-                manager->systemd_initialized = TRUE;
++                manager->startup_initialized = TRUE;
+ 
+                 g_assert (manager->phase == GSM_MANAGER_PHASE_INITIALIZATION);
+                 manager->phase++;
+diff --git a/gnome-session/gsm-system.c b/gnome-session/gsm-system.c
+index 6da45ac..a53e3a2 100644
+--- a/gnome-session/gsm-system.c
++++ b/gnome-session/gsm-system.c
+@@ -245,12 +245,14 @@ gsm_get_system (void)
+ {
+         static GsmSystem *system = NULL;
+ 
++#ifndef HAVE_QUARTZ_READINESS
+         if (system == NULL) {
+                 system = gsm_systemd_new ();
+                 if (system != NULL) {
+                         g_debug ("Using systemd for session tracking");
+                 }
+         }
++#endif
+ 
+         if (system == NULL) {
+                 system = gsm_system_null_new ();
+diff --git a/gnome-session/gsm-util.c b/gnome-session/gsm-util.c
+index 4228ab8..8d15398 100644
+--- a/gnome-session/gsm-util.c
++++ b/gnome-session/gsm-util.c
+@@ -31,7 +31,11 @@
+ #include <gio/gio.h>
+ 
+ #define GNOME_DESKTOP_USE_UNSTABLE_API
++#ifndef HAVE_QUARTZ_READINESS
+ #include <libgnome-desktop/gnome-systemd.h>
++#endif
++
++
+ 
+ #include "gsm-util.h"
+ 
+@@ -271,6 +275,7 @@ gsm_util_export_activation_environment (GError     **error)
+         return environment_updated;
+ }
+ 
++#ifndef HAVE_QUARTZ_READINESS
+ gboolean
+ gsm_util_export_user_environment (GError     **error)
+ {
+@@ -396,6 +401,7 @@ gsm_util_update_user_environment (const char  *variable,
+ 
+         return environment_updated;
+ }
++#endif
+ 
+ void
+ gsm_util_setenv (const char *variable,
+@@ -419,12 +425,14 @@ gsm_util_setenv (const char *variable,
+                 g_clear_error (&error);
+         }
+ 
++#ifndef HAVE_QUARTZ_READINESS
+         /* If this fails, the system user session won't get the updated environment
+          */
+         if (!gsm_util_update_user_environment (variable, value, &error)) {
+                 g_debug ("Could not make systemd aware of %s=%s environment variable: %s", variable, value, error->message);
+                 g_clear_error (&error);
+         }
++#endif
+ }
+ 
+ const char * const *
+@@ -442,6 +450,7 @@ gsm_util_get_variable_blacklist (void)
+         return variable_blacklist;
+ }
+ 
++#ifndef HAVE_QUARTZ_READINESS
+ static void
+ app_launched (GAppLaunchContext *ctx,
+               GAppInfo          *appinfo,
+@@ -460,6 +469,7 @@ app_launched (GAppLaunchContext *ctx,
+         gnome_start_systemd_scope (g_app_info_get_id (appinfo),
+                                    pid, NULL, NULL, NULL, NULL, NULL);
+ }
++#endif
+ 
+ gboolean
+ gsm_util_launch_app (GDesktopAppInfo *app,
+@@ -469,7 +479,9 @@ gsm_util_launch_app (GDesktopAppInfo *app,
+         GError *local_error = NULL;
+         const char * const *variable_denylist;
+         const char * const *child_environment;
++#ifndef HAVE_QUARTZ_READINESS
+         guint handler;
++#endif
+         gboolean success;
+ 
+         ctx = g_app_launch_context_new ();
+@@ -485,7 +497,9 @@ gsm_util_launch_app (GDesktopAppInfo *app,
+                         g_app_launch_context_setenv (ctx, split[0], split[1]);
+         }
+ 
++#ifndef HAVE_QUARTZ_READINESS
+         handler = g_signal_connect (ctx, "launched", G_CALLBACK (app_launched), app);
++#endif
+ 
+         success = g_desktop_app_info_launch_uris_as_manager (app,
+                                                              NULL,
+@@ -498,7 +512,9 @@ gsm_util_launch_app (GDesktopAppInfo *app,
+                                             "Unable to start app (%s): ",
+                                             g_app_info_get_id (G_APP_INFO (app)));
+ 
++#ifndef HAVE_QUARTZ_READINESS
+         g_signal_handler_disconnect (ctx, handler);
++#endif
+ 
+         return success;
+ }
+diff --git a/gnome-session/meson.build b/gnome-session/meson.build
+index cc4268b..b32e169 100644
+--- a/gnome-session/meson.build
++++ b/gnome-session/meson.build
+@@ -47,11 +47,14 @@ sources = files(
+   'gsm-store.c',
+   'gsm-system.c',
+   'gsm-system-null.c',
+-  'gsm-systemd.c',
+   'gsm-util.c',
+   'service-main.c'
+ )
+ 
++if not get_option('quartz-readiness')
++  sources += files('gsm-systemd.c')
++endif
++
+ dbus_ifaces = [
+   'org.gnome.SessionManager',
+   'org.gnome.SessionManager.ClientPrivate',
+diff --git a/meson.build b/meson.build
+index 11fd5f6..e9d293d 100644
+--- a/meson.build
++++ b/meson.build
+@@ -86,25 +86,26 @@ session_deps = [
+   dependency('gnome-desktop-4'),
+ ]
+ 
+-libsystemd_dep = dependency('libsystemd', version: '>= 209', required: true)
+-config_h.set('SYSTEMD_STRICT_ENV',
+-              libsystemd_dep.version().version_compare('< 248'))
+-
+ session_bin_deps = session_deps + [
+-  libsystemd_dep,
+   dependency('gio-unix-2.0', version: glib_req_version),
+ ]
+ 
++systemd_userunitdir = ''
+ if get_option('quartz-readiness')
+   session_bin_deps += [dependency('libquartz')]
+   config_h.set('HAVE_QUARTZ_READINESS', true)
+-endif
+-
+-systemd_userunitdir = get_option('systemduserunitdir')
+-if systemd_userunitdir == ''
+-  systemd_dep = dependency('systemd', version: '>= 242', required: true)
+-  systemd_userunitdir = systemd_dep.get_variable(pkgconfig: 'systemduserunitdir',
+-                                                 pkgconfig_define: ['prefix', session_prefix])
++else
++  libsystemd_dep = dependency('libsystemd', version: '>= 209', required: true)
++  session_bin_deps += [libsystemd_dep]
++  config_h.set('SYSTEMD_STRICT_ENV',
++               libsystemd_dep.version().version_compare('< 248'))
++
++  systemd_userunitdir = get_option('systemduserunitdir')
++  if systemd_userunitdir == ''
++    systemd_dep = dependency('systemd', version: '>= 242', required: true)
++    systemd_userunitdir = systemd_dep.get_variable(pkgconfig: 'systemduserunitdir',
++                                                   pkgconfig_define: ['prefix', session_prefix])
++  endif
+ endif
+ 
+ configure_file(
+diff --git a/tools/meson.build b/tools/meson.build
+index c453093..021d536 100644
+--- a/tools/meson.build
++++ b/tools/meson.build
+@@ -1,10 +1,13 @@
+ programs = [
+   # name, deps, install_dir
+-  ['gnome-session-ctl', session_bin_deps, session_libexecdir],
+   ['gnome-session-inhibit', session_deps, session_bindir],
+   ['gnome-session-quit', session_deps, session_bindir],
+ ]
+ 
++if not get_option('quartz-readiness')
++  programs += [['gnome-session-ctl', session_bin_deps, session_libexecdir]]
++endif
++
+ foreach program: programs
+   executable(
+     program[0],
+-- 
+2.47.3
+

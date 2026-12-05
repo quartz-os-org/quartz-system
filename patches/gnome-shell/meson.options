@@ -1,0 +1,4 @@
+-Dsystemd=false
+-Dman=false
+-Dquartz-init=true
+-Dtests=false

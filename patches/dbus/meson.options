@@ -1,0 +1,3 @@
+-Dsystemd=disabled
+-Duser_session=false
+-Dauto_features=disabled

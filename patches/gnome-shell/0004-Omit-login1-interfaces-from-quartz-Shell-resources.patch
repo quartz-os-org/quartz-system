@@ -1,0 +1,69 @@
+From d6f41f0e74c0db0ecfb56ebe5ca0288f45d948e0 Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Sat, 5 Dec 2026 07:45:12 +0300
+Subject: [PATCH] Omit login1 interface XML from quartz Shell resources
+
+---
+ ...ome-shell-dbus-interfaces.gresource.xml.in} |  4 +---
+ data/meson.build                               | 18 ++++++++++++++++--
+ 2 files changed, 17 insertions(+), 5 deletions(-)
+ rename data/{gnome-shell-dbus-interfaces.gresource.xml => gnome-shell-dbus-interfaces.gresource.xml.in} (94%)
+
+diff --git a/data/gnome-shell-dbus-interfaces.gresource.xml b/data/gnome-shell-dbus-interfaces.gresource.xml.in
+similarity index 94%
+rename from data/gnome-shell-dbus-interfaces.gresource.xml
+rename to data/gnome-shell-dbus-interfaces.gresource.xml.in
+index 97b4992..f424600 100644
+--- a/data/gnome-shell-dbus-interfaces.gresource.xml
++++ b/data/gnome-shell-dbus-interfaces.gresource.xml.in
+@@ -12,9 +12,7 @@
+     <file preprocess="xml-stripblanks">org.freedesktop.impl.portal.Access.xml</file>
+     <file preprocess="xml-stripblanks">org.freedesktop.impl.portal.PermissionStore.xml</file>
+     <file preprocess="xml-stripblanks">org.freedesktop.impl.portal.Request.xml</file>
+-    <file preprocess="xml-stripblanks">org.freedesktop.login1.Manager.xml</file>
+-    <file preprocess="xml-stripblanks">org.freedesktop.login1.Session.xml</file>
+-    <file preprocess="xml-stripblanks">org.freedesktop.login1.User.xml</file>
++@login_interfaces@
+     <file preprocess="xml-stripblanks">org.freedesktop.MalcontentTimer1.Child.xml</file>
+     <file preprocess="xml-stripblanks">org.freedesktop.ModemManager1.Modem.Modem3gpp.xml</file>
+     <file preprocess="xml-stripblanks">org.freedesktop.ModemManager1.Modem.ModemCdma.xml</file>
+diff --git a/data/meson.build b/data/meson.build
+index 6f9da96..6c1f77f 100644
+--- a/data/meson.build
++++ b/data/meson.build
+@@ -69,8 +69,22 @@ subdir('dbus-interfaces')
+ subdir('icons')
+ subdir('theme')
+ 
++login_interfaces = []
++if not get_option('quartz-init')
++  login_interfaces = [
++  '<file preprocess="xml-stripblanks">org.freedesktop.login1.Manager.xml</file>',
++  '<file preprocess="xml-stripblanks">org.freedesktop.login1.Session.xml</file>',
++  '<file preprocess="xml-stripblanks">org.freedesktop.login1.User.xml</file>',
++  ]
++endif
++interface_manifest = configure_file(
++  input: 'gnome-shell-dbus-interfaces.gresource.xml.in',
++  output: 'gnome-shell-dbus-interfaces.gresource.xml',
++  configuration: {'login_interfaces': '\n'.join(login_interfaces)},
++)
++
+ data_resources = [
+-  {'name': 'dbus-interfaces'},
++  {'name': 'dbus-interfaces', 'manifest': interface_manifest},
+   {'name': 'icons'},
+   {'name': 'osk-layouts'},
+   {'name': 'theme', 'deps': theme_deps}
+@@ -84,7 +98,7 @@ foreach resource : data_resources
+ 
+   data_resources_targets += gnome.compile_resources(
+     'gnome-shell-' + name,
+-    'gnome-shell-@0@.gresource.xml'.format(name),
++    resource.get('manifest', 'gnome-shell-@0@.gresource.xml'.format(name)),
+     source_dir: name,
+     dependencies: deps,
+     gresource_bundle: true,
+-- 
+2.47.3
+

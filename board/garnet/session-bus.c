@@ -6,17 +6,32 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
-    const char *runtime = getenv("XDG_RUNTIME_DIR");
-    char expected[32], address[64];
-    snprintf(expected, sizeof expected, "/run/user/%u", (unsigned)getuid());
-    if (!runtime || strcmp(runtime, expected) != 0)
+    const char *mode = "--session";
+    char address[64];
+
+    if (argc == 2 && strcmp(argv[1], "--system") == 0) {
+        if (getuid() != 0)
+            return 2;
+        if (mkdir("/run/dbus", 0755) < 0 && errno != EEXIST)
+            return 1;
+        mode = "--system";
+        snprintf(address, sizeof address, "--address=unix:path=/run/dbus/system_bus_socket");
+    } else if (argc == 1) {
+        const char *runtime = getenv("XDG_RUNTIME_DIR");
+        char expected[32];
+        snprintf(expected, sizeof expected, "/run/user/%u", (unsigned)getuid());
+        if (!runtime || strcmp(runtime, expected) != 0)
+            return 2;
+        snprintf(address, sizeof address, "--address=unix:path=%s/bus", expected);
+    } else {
         return 2;
-    snprintf(address, sizeof address, "--address=unix:path=%s/bus", expected);
+    }
 
     int channel[2];
     if (pipe(channel) < 0)
@@ -27,7 +42,7 @@ int main(void)
         if (dup2(channel[1], STDOUT_FILENO) < 0)
             _exit(126);
         close(channel[1]);
-        execl("/usr/bin/dbus-daemon", "dbus-daemon", "--session", "--nofork",
+        execl("/usr/bin/dbus-daemon", "dbus-daemon", mode, "--nofork", "--nopidfile",
               address, "--print-address=1", (char *)NULL);
         _exit(127);
     }

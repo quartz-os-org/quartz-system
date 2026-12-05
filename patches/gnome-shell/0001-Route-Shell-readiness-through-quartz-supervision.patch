@@ -1,0 +1,209 @@
+From d805cd807365a3ce787b754eadf606d66a0bd0fd Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Sat, 5 Dec 2026 07:31:05 +0300
+Subject: [PATCH] Route Shell readiness and logs through quartz supervision
+
+---
+ config.h.meson     |  1 +
+ meson.build        | 28 ++++++++++++++++++----------
+ meson.options      |  3 +++
+ src/meson.build    |  3 +--
+ src/shell-app.c    |  4 ++++
+ src/shell-global.c |  6 ++++++
+ src/shell-util.c   |  9 +++++++++
+ 7 files changed, 42 insertions(+), 12 deletions(-)
+
+diff --git a/config.h.meson b/config.h.meson
+index b0be35d..9beb65d 100644
+--- a/config.h.meson
++++ b/config.h.meson
+@@ -27,6 +27,7 @@
+ 
+ /* Define if we have systemd */
+ #mesondefine HAVE_SYSTEMD
++#mesondefine HAVE_QUARTZ_INIT
+ 
+ /* Define if _NL_TIME_FIRST_WEEKDATE is available */
+ #mesondefine HAVE__NL_TIME_FIRST_WEEKDAY
+diff --git a/meson.build b/meson.build
+index 7342eb8..39d41b7 100644
+--- a/meson.build
++++ b/meson.build
+@@ -130,14 +130,20 @@ else
+   have_pipewire = false
+ endif
+ 
+-libsystemd_dep = dependency('libsystemd', version: systemd_req, required: false)
++if get_option('quartz-init')
++  assert(not get_option('systemd'), 'quartz-init requires systemd=false')
++  shell_init_deps = [dependency('libquartz')]
++else
++  libsystemd_dep = dependency('libsystemd', version: systemd_req, required: false)
+ 
+-if not libsystemd_dep.found()
+-  libsystemd_dep = dependency('libelogind', required: false)
+-endif
++  if not libsystemd_dep.found()
++    libsystemd_dep = dependency('libelogind', required: false)
++  endif
+ 
+-if not libsystemd_dep.found()
+-  error('No libsystemd provider found: tried libsystemd and libelogind')
++  if not libsystemd_dep.found()
++    error('No libsystemd provider found: tried libsystemd and libelogind')
++  endif
++  shell_init_deps = [libsystemd_dep]
+ endif
+ 
+ if get_option('systemd')
+@@ -178,6 +184,7 @@ cdata.set_quoted('PACKAGE_VERSION', meson.project_version())
+ cdata.set('HAVE_NETWORKMANAGER', have_networkmanager)
+ cdata.set('HAVE_PIPEWIRE', have_pipewire)
+ cdata.set('HAVE_SYSTEMD', have_systemd)
++cdata.set('HAVE_QUARTZ_INIT', get_option('quartz-init'))
+ cdata.set('HAVE_XWAYLAND', have_xwayland)
+ 
+ cdata.set('HAVE_FDWALK', cc.has_function('fdwalk'))
+@@ -285,11 +292,12 @@ libgvc = subproject('gvc',
+ )
+ libgvc_gir = libgvc.get_variable('libgvc_gir')
+ 
+-libshew = dependency('libshew',
+-  default_options: [
+-    'package_name=@0@'.format(meson.project_name()),
+-  ]
++# libshew is a subproject-only library. Load the pinned upstream wrap
++# explicitly so strict nofallback builds can use its exported dependency.
++subproject('libshew',
++  default_options: ['package_name=' + meson.project_name(), 'tests=false'],
+ )
++libshew = dependency('libshew')
+ 
+ if get_option('extensions_tool')
+   extension_tool = subproject('extensions-tool',
+diff --git a/meson.options b/meson.options
+index 7b5d804..535d5c8 100644
+--- a/meson.options
++++ b/meson.options
+@@ -45,3 +45,6 @@ option('systemd',
+   value: true,
+   description: 'Enable systemd integration'
+ )
++
++option('quartz-init', type: 'boolean', value: false,
++  description: 'Use native quartz supervision')
+diff --git a/src/meson.build b/src/meson.build
+index 73817da..5911214 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -72,10 +72,9 @@ gnome_shell_deps = [
+   gi_dep,
+   polkit_dep,
+   gcr_dep,
+-  libsystemd_dep,
+   libpipewire_dep,
+   pango_dep,
+-]
++] + shell_init_deps
+ 
+ if have_xwayland
+   gnome_shell_deps += x11_dep
+diff --git a/src/shell-app.c b/src/shell-app.c
+index 9e6a81b..7ecf233 100644
+--- a/src/shell-app.c
++++ b/src/shell-app.c
+@@ -8,7 +8,9 @@
+ 
+ #include <glib/gi18n-lib.h>
+ #include <glib/gstdio.h>
++#ifndef HAVE_QUARTZ_INIT
+ #include <systemd/sd-journal.h>
++#endif
+ 
+ #include <meta/display.h>
+ #include <meta/meta-context.h>
+@@ -1431,7 +1433,9 @@ shell_app_launch (ShellApp           *app,
+   {
+     g_autofd int journalfd = -1;
+ 
++#ifndef HAVE_QUARTZ_INIT
+     journalfd = sd_journal_stream_fd (shell_app_get_id (app), LOG_INFO, FALSE);
++#endif
+ 
+     ret = g_desktop_app_info_launch_uris_as_manager_with_fds (app->info, NULL,
+                                                               context,
+diff --git a/src/shell-global.c b/src/shell-global.c
+index eb16266..957b2bb 100644
+--- a/src/shell-global.c
++++ b/src/shell-global.c
+@@ -32,7 +32,9 @@
+ #endif
+ 
+ #define GNOME_DESKTOP_USE_UNSTABLE_API
++#ifndef HAVE_QUARTZ_INIT
+ #include <libgnome-desktop/gnome-systemd.h>
++#endif
+ 
+ #if defined __OpenBSD__ || defined __FreeBSD__
+ #include <sys/sysctl.h>
+@@ -1172,6 +1174,7 @@ shell_global_get_current_time (ShellGlobal *global)
+   return clutter_get_current_event_time ();
+ }
+ 
++#ifndef HAVE_QUARTZ_INIT
+ static void
+ shell_global_app_launched_cb (GAppLaunchContext *context,
+                               GAppInfo          *info,
+@@ -1200,6 +1203,7 @@ shell_global_app_launched_cb (GAppLaunchContext *context,
+                              NULL,
+                              NULL, NULL, NULL);
+ }
++#endif
+ 
+ /**
+  * shell_global_create_app_launch_context:
+@@ -1235,10 +1239,12 @@ shell_global_create_app_launch_context (ShellGlobal *global,
+       meta_launch_context_set_workspace (context, ws);
+     }
+ 
++#ifndef HAVE_QUARTZ_INIT
+   g_signal_connect (context,
+                     "launched",
+                     G_CALLBACK (shell_global_app_launched_cb),
+                     NULL);
++#endif
+ 
+   return (GAppLaunchContext *) context;
+ }
+diff --git a/src/shell-util.c b/src/shell-util.c
+index fbe2325..13ddba5 100644
+--- a/src/shell-util.c
++++ b/src/shell-util.c
+@@ -36,7 +36,11 @@
+ #include <systemd/sd-login.h>
+ #endif /* HAVE_SYSTEMD */
+ 
++#ifdef HAVE_QUARTZ_INIT
++#include <quartz.h>
++#else
+ #include <systemd/sd-daemon.h>
++#endif
+ 
+ static void
+ stop_pick (ClutterActor *actor)
+@@ -798,7 +802,12 @@ shell_util_sd_notify (void)
+ {
+   /* We only use NOTIFY_SOCKET exactly once; unset it so it doesn't remain in
+    * our environment. */
++#ifdef HAVE_QUARTZ_INIT
++  if (quartz_service_ready () != QUARTZ_OK)
++    g_debug ("No quartz readiness channel");
++#else
+   sd_notify (1, "READY=1");
++#endif
+ }
+ 
+ /**
+-- 
+2.47.3
+

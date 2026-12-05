@@ -1,0 +1,82 @@
+From 1cb8b9e9f46305d951763c0b8f1362b77c081946 Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Sat, 5 Dec 2026 07:33:39 +0300
+Subject: [PATCH] Advance GNOME Session when the supervised Shell is ready
+
+---
+ src/shell-util.c | 53 ++++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 51 insertions(+), 2 deletions(-)
+
+diff --git a/src/shell-util.c b/src/shell-util.c
+index 13ddba5..57e2ff0 100644
+--- a/src/shell-util.c
++++ b/src/shell-util.c
+@@ -797,14 +797,63 @@ shell_util_systemd_unit_exists_finish (GAsyncResult  *res,
+   return g_task_propagate_boolean (G_TASK (res), error);
+ }
+ 
++#ifdef HAVE_QUARTZ_INIT
++static void
++quartz_session_initialized (GObject      *source,
++                            GAsyncResult *result,
++                            gpointer      data)
++{
++  g_autoptr (GError) error = NULL;
++  g_autoptr (GVariant) reply =
++    g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), result, &error);
++
++  if (!reply)
++    {
++      g_warning ("Could not initialize the quartz GNOME session: %s", error->message);
++      return;
++    }
++
++  if (quartz_service_ready () != QUARTZ_OK)
++    g_warning ("Could not signal Shell readiness to garnet");
++}
++
++static void
++quartz_shell_bus_ready (GObject      *source,
++                        GAsyncResult *result,
++                        gpointer      data)
++{
++  g_autoptr (GError) error = NULL;
++  g_autoptr (GDBusConnection) bus = g_bus_get_finish (result, &error);
++  if (!bus)
++    {
++      g_warning ("Could not connect to the quartz session bus: %s", error->message);
++      return;
++    }
++
++  g_dbus_connection_call (bus,
++                          "org.gnome.SessionManager",
++                          "/org/gnome/SessionManager",
++                          "org.gnome.SessionManager",
++                          "Initialized",
++                          NULL,
++                          G_VARIANT_TYPE_UNIT,
++                          G_DBUS_CALL_FLAGS_NO_AUTO_START,
++                          3000,
++                          NULL,
++                          quartz_session_initialized,
++                          NULL);
++}
++#endif
++
+ void
+ shell_util_sd_notify (void)
+ {
+   /* We only use NOTIFY_SOCKET exactly once; unset it so it doesn't remain in
+    * our environment. */
+ #ifdef HAVE_QUARTZ_INIT
+-  if (quartz_service_ready () != QUARTZ_OK)
+-    g_debug ("No quartz readiness channel");
++  /* A shell started outside the supervised session cannot advance it. */
++  if (g_getenv ("GARNET_READY_FD"))
++    g_bus_get (G_BUS_TYPE_SESSION, NULL, quartz_shell_bus_ready, NULL);
+ #else
+   sd_notify (1, "READY=1");
+ #endif
+-- 
+2.47.3
+

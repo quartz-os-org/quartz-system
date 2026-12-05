@@ -6,3 +6,4 @@
 -Dsystemd-journal=false
 -Dsystemdsystemunitdir=no
 -Dsystemduserunitdir=no
+-Ddefault-pam-config=quartz

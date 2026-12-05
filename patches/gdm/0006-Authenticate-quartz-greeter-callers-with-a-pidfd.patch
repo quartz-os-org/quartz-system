@@ -1,0 +1,126 @@
+From e587fdec57cfdd4eedf1304905bedb239c7c580d Mon Sep 17 00:00:00 2001
+From: quartz <quartz@localhost>
+Date: Fri, 4 Dec 2026 23:32:56 +0300
+Subject: [PATCH] Authenticate quartz greeter callers using the bus sender
+ pidfd
+
+---
+ daemon/gdm-manager.c | 88 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 88 insertions(+)
+
+diff --git a/daemon/gdm-manager.c b/daemon/gdm-manager.c
+index 78855c5..0535c12 100644
+--- a/daemon/gdm-manager.c
++++ b/daemon/gdm-manager.c
+@@ -23,6 +23,7 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <fcntl.h>
++#include <poll.h>
+ #include <unistd.h>
+ #include <string.h>
+ #include <signal.h>
+@@ -467,6 +468,76 @@ get_tty_for_session_id (const char  *session_id,
+         return out_tty;
+ }
+ 
++#ifdef HAVE_QUARTZ_SESSION_LAUNCHER
++typedef struct {
++        pid_t sid;
++        uid_t uid;
++} QuartzGreeterCaller;
++
++static gboolean
++match_quartz_greeter (const char *id, GdmDisplay *display, gpointer data)
++{
++        const QuartzGreeterCaller *caller = data;
++        g_autoptr (GdmLaunchEnvironment) environment = NULL;
++        GdmSession *session;
++
++        g_object_get (display, "launch-environment", &environment, NULL);
++        if (!environment || !gdm_display_get_session_id (display))
++                return FALSE;
++
++        session = gdm_launch_environment_get_session (environment);
++        return session && gdm_session_is_running (session) &&
++               caller->uid == gdm_session_get_allowed_user (session) &&
++               caller->sid == gdm_session_get_pid (session);
++}
++
++static GdmDisplay *
++find_quartz_greeter (GdmManager *self, GDBusConnection *connection,
++                     const char *sender, pid_t pid, uid_t uid)
++{
++        g_autoptr (GUnixFDList) fds = NULL;
++        g_autoptr (GVariant) reply = NULL;
++        g_autoptr (GVariant) credentials = NULL;
++        guint32 bus_pid, bus_uid;
++        gint32 handle;
++        QuartzGreeterCaller caller = { .uid = uid };
++        struct pollfd process = { .events = POLLIN };
++        GdmDisplay *display = NULL;
++
++        /* The bus supplies a pidfd for the original sender. Check its
++         * lifetime around getsid so a reused PID cannot establish membership. */
++        reply = g_dbus_connection_call_with_unix_fd_list_sync (
++                connection, "org.freedesktop.DBus", "/org/freedesktop/DBus",
++                "org.freedesktop.DBus", "GetConnectionCredentials",
++                g_variant_new ("(s)", sender), G_VARIANT_TYPE ("(a{sv})"),
++                G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &fds, NULL, NULL);
++        if (!reply || !fds)
++                return NULL;
++
++        g_variant_get (reply, "(@a{sv})", &credentials);
++        if (!g_variant_lookup (credentials, "ProcessID", "u", &bus_pid) ||
++            !g_variant_lookup (credentials, "UnixUserID", "u", &bus_uid) ||
++            !g_variant_lookup (credentials, "ProcessFD", "h", &handle) ||
++            pid <= 1 || uid == 0 || bus_pid != (guint32) pid || bus_uid != uid ||
++            handle < 0 || handle >= g_unix_fd_list_get_length (fds))
++                return NULL;
++
++        process.fd = g_unix_fd_list_get (fds, handle, NULL);
++        if (process.fd < 0)
++                return NULL;
++
++        if (poll (&process, 1, 0) == 0) {
++                caller.sid = getsid (pid);
++                if (caller.sid > 1 && poll (&process, 1, 0) == 0)
++                        display = gdm_display_store_find (self->display_store,
++                                                          match_quartz_greeter, &caller);
++        }
++
++        close (process.fd);
++        return display;
++}
++#endif
++
+ static void
+ get_display_and_details_for_bus_sender (GdmManager       *self,
+                                         GDBusConnection  *connection,
+@@ -509,6 +580,23 @@ get_display_and_details_for_bus_sender (GdmManager       *self,
+                 goto out;
+         }
+ 
++#ifdef HAVE_QUARTZ_SESSION_LAUNCHER
++        display = find_quartz_greeter (self, connection, sender, pid, caller_uid);
++        if (display != NULL) {
++                if (out_uid != NULL)
++                        *out_uid = caller_uid;
++                if (out_session_id != NULL)
++                        *out_session_id = g_strdup (gdm_display_get_session_id (display));
++                if (out_seat_id != NULL)
++                        gdm_display_get_seat_id (display, out_seat_id, NULL);
++                if (out_is_login_screen != NULL)
++                        *out_is_login_screen = TRUE;
++                if (out_is_remote != NULL)
++                        *out_is_remote = FALSE;
++        }
++        goto out;
++#endif
++
+         ret = gdm_find_display_session (pid, caller_uid, &session_id, &error);
+ 
+         if (!ret) {
+-- 
+2.47.3
+
